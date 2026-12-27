@@ -3,6 +3,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <time.h>
 
 #define MAX 256
 #define ROWS 30
@@ -17,6 +18,67 @@ static void report(const char *what, Result rc) {
     else snprintf(status, sizeof(status), "%s: error 0x%X", what, rc);
 }
 
+/* background, text: light backgrounds get black text, dark ones white */
+static const struct { const char *name; int bg, fg; } themes[] = {
+    {"Black",40,37}, {"Blue",44,37}, {"Red",41,37}, {"Magenta",45,37},
+    {"White",47,30}, {"Yellow",43,30}, {"Cyan",46,30}, {"Green",42,30} };
+static int theme = 0;
+#define CFG "sdmc:/switch/multitool.cfg"
+
+static void colors(void) { printf("\x1b[0m\x1b[%d;%dm", themes[theme].bg, themes[theme].fg); }
+static void clear(void) { colors(); printf("\x1b[2J\x1b[1;1H"); }
+
+static int temperature(void) {
+    float t = -1;
+    if (hosversionBefore(17, 0, 0)) {
+        s32 v = -1;
+        if (R_SUCCEEDED(tsGetTemperature(TsLocation_Internal, &v))) t = v;
+    } else {
+        TsSession ts;
+        if (R_SUCCEEDED(tsOpenSession(&ts, TsDeviceCode_LocationInternal))) {
+            tsSessionGetTemperature(&ts, &t);
+            tsSessionClose(&ts);
+        }
+    }
+    return (int)t;
+}
+
+static void header(void) {
+    static time_t last = 0;
+    static SetSysFirmwareVersion fw;
+    static u64 lang;
+    static u32 bat;
+    static s64 nand, sd;
+    static int temp;
+    time_t now = time(NULL);
+    if (now != last) {
+        last = now;
+        setsysGetFirmwareVersion(&fw);
+        setGetSystemLanguage(&lang);
+        psmGetBatteryChargePercentage(&bat);
+        nsGetFreeSpaceSize(NcmStorageId_BuiltInUser, &nand);
+        nsGetFreeSpaceSize(NcmStorageId_SdCard, &sd);
+        temp = temperature();
+    }
+    char clock[9] = "--:--", n[16], c[16], b[8], t[8];
+    struct tm *tm = localtime(&now);
+    if (tm) strftime(clock, sizeof(clock), "%H:%M", tm);
+    snprintf(n, sizeof(n), "%.1f GB", nand / 1073741824.0);
+    snprintf(c, sizeof(c), "%.1f GB", sd / 1073741824.0);
+    snprintf(b, sizeof(b), "%u%%", bat);
+    snprintf(t, sizeof(t), "%d C", temp);
+    printf("\x1b[1;1H%-10s|%-6s|%-13s|%-13s|%-8s|%-6s|%s", "Firmware", "Lang", "NAND free", "SD free", "Time", "Batt", "Temp");
+    printf("\x1b[2;1H%-10s|%-6.6s|%-13s|%-13s|%-8s|%-6s|%s", fw.display_version, (char *)&lang, n, c, clock, b, t);
+    printf("\x1b[3;1H-------------------------------------------------------------------------------");
+    for (int y = 4; y <= 40; y++) printf("\x1b[%d;5H|", y);
+    AppletType type = appletGetAppletType();
+    if (type != AppletType_Application && type != AppletType_SystemApplication) {
+        printf("\x1b[5;68H\x1b[47;31m APPLET ");
+        colors();
+    }
+    printf("\x1b[44;48HMade by pineapplezz_ and Claude");
+}
+
 /* Returns index or -1 (B). *btn receives A or X. */
 static int menu(const char *title, int n, int *cur, u64 *btn) {
     while (appletMainLoop()) {
@@ -25,12 +87,13 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
         if (k & HidNpadButton_AnyDown) *cur = n ? (*cur + 1) % n : 0;
         if (k & HidNpadButton_AnyUp) *cur = n ? (*cur + n - 1) % n : 0;
         if (n && (k & (HidNpadButton_A | HidNpadButton_X))) { if (btn) *btn = k; return *cur; }
-        consoleClear();
-        printf("== %s ==\n\n", title);
+        clear();
+        header();
+        printf("\x1b[5;8H%s", title);
         int top = *cur / ROWS * ROWS;
         for (int i = top; i < n && i < top + ROWS; i++)
-            printf("%c %.70s\n", i == *cur ? '>' : ' ', names[i]);
-        printf("\nA: select  X: delete (lists)  B: back\n%s\n", status);
+            printf("\x1b[%d;1H%3d\x1b[%d;7H%c %.55s", 7 + i - top, i + 1, 7 + i - top, i == *cur ? '>' : ' ', names[i]);
+        printf("\x1b[39;8HA: select  X: delete (lists)  B: back\x1b[40;8H%.70s", status);
         consoleUpdate(NULL);
     }
     return -1;
@@ -38,7 +101,7 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
 
 /* Destructive actions need ZL+ZR held together with A */
 static bool confirm(const char *what) {
-    consoleClear();
+    clear();
     printf("DELETE %s ?\n\nHold ZL+ZR and press A. B: cancel\n", what);
     consoleUpdate(NULL);
     while (appletMainLoop()) {
@@ -118,6 +181,16 @@ static bool homebrew(void) {
     return false;
 }
 
+static void background(void) {
+    int cur = theme;
+    for (int i = 0; i < 8; i++) strcpy(names[i], themes[i].name);
+    int i = menu("Background", 8, &cur, NULL);
+    if (i < 0) return;
+    theme = i;
+    FILE *f = fopen(CFG, "w");
+    if (f) { fprintf(f, "%d", theme); fclose(f); }
+}
+
 static void web(void) {
     SwkbdConfig kb; char url[256] = "";
     if (R_FAILED(swkbdCreate(&kb, 0))) return;
@@ -144,7 +217,7 @@ static void info(void) {
     nsGetTotalSpaceSize(NcmStorageId_BuiltInUser, &nt);
     snprintf(status, sizeof(status), "FW %s | Battery %u%% | IP %u.%u.%u.%u", fw.display_version, bat,
              ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24);
-    consoleClear();
+    clear();
     printf("%s\n\nSD:   %ld / %ld MB free\nNAND: %ld / %ld MB free\n\nB: back\n",
            status, sdf >> 20, sdt >> 20, nf >> 20, nt >> 20);
     consoleUpdate(NULL);
@@ -161,7 +234,7 @@ static void brightness(void) {
         if (k & HidNpadButton_AnyLeft) v -= 0.1f;
         v = v > 1 ? 1 : v < 0.1f ? 0.1f : v;
         lblSetCurrentBrightnessSetting(v);
-        consoleClear();
+        clear();
         printf("Brightness: %d%%\n\nLeft/Right: change  B: back\n", (int)(v * 100 + 0.5f));
         consoleUpdate(NULL);
     }
@@ -173,17 +246,21 @@ int main(void) {
     padInitializeDefault(&pad);
     setInitialize(); setsysInitialize(); nsInitialize(); lblInitialize(); psmInitialize(); spsmInitialize();
     nifmInitialize(NifmServiceType_System);
+    tsInitialize(); timeInitialize();
+    FILE *f = fopen(CFG, "r");
+    if (f) { if (fscanf(f, "%d", &theme) != 1 || theme < 0 || theme > 7) theme = 0; fclose(f); }
 
     static const char *items[] = { "Games", "Homebrew", "System info / storage", "Brightness",
         "Toggle Wi-Fi", "Toggle Bluetooth", "Album", "Mii editor", "Web browser", "Controllers",
-        "Reboot", "Power off", "Exit" };
+        "Reboot", "Power off", "Background", "Exit" };
     int cur = 0;
     while (appletMainLoop()) {
-        for (int i = 0; i < 13; i++) strcpy(names[i], items[i]);
-        int c = menu("MultiTool", 13, &cur, NULL);
+        for (int i = 0; i < 14; i++) strcpy(names[i], items[i]);
+        int c = menu("MultiTool", 14, &cur, NULL);
         status[0] = 0;
         bool on = false;
-        if (c < 0 || c == 12) break;
+        if (c < 0 || c == 13) break;
+        if (c == 12) background();
         if (c == 0) games();
         if (c == 1 && homebrew()) break;
         if (c == 2) info();
@@ -210,7 +287,7 @@ int main(void) {
         if (c == 11) report("Power off", spsmShutdown(false));
     }
 
-    nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
+    tsExit(); nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
     consoleExit(NULL);
     return 0;
 }
