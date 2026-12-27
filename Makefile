@@ -9,4 +9,4 @@ multitool.elf: main.c
 	$(CC) $(CFLAGS) main.c -specs=$(DEVKITPRO)/libnx/switch.specs -L$(DEVKITPRO)/libnx/lib -lnx -o $@
 
 multitool.nacp:
-	nacptool --create "MultiTool" "me" "0.1" $@
+	nacptool --create "MultiTool" ""pineapplzz & Claude"" "0.1" $@
