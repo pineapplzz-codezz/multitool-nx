@@ -259,6 +259,8 @@ static void padtest(void) {
         clear();
         printf("Controller test (hold + and - to exit)\n\nLeft stick:  %6d %6d\nRight stick: %6d %6d\n\nPressed: ", l.x, l.y, r.x, r.y);
         for (int i = 0; i < 16; i++) if (h & (1ULL << i)) printf("%s ", bn[i]);
+                if (h & HidNpadButton_AnySL) printf("SL ");
+        if (h & HidNpadButton_AnySR) printf("SR ");
         consoleUpdate(NULL);
     }
 }
