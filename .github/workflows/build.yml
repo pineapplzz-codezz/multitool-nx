@@ -10,4 +10,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: multitool_nx
-          path: multitool.nro
+          path: multitool-nx.nro
