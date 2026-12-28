@@ -20,6 +20,124 @@ static char names[MAX][256];
 static u64 ids[MAX];
 static char status[128] = "";
 
+/* Cyrillic glyphs, CP1251 positions: 0xA8, 0xB8, 0xC0..0xFF */
+static const u16 cyr[66][16] = {
+{0x630,0x1FF8,0x1FFC,0x1E00,0x1C00,0x1FF8,0x1FF8,0x1E00,0x1C00,0x1C00,0x1FFC,0x1FFC,0x0,0x0,0x0,0x0},
+{0x0,0x770,0x730,0x0,0x7F0,0x1FF8,0x3C1C,0x3FFC,0x3FFC,0x3C00,0x1FFC,0xFFC,0x0,0x0,0x0,0x0},
+{0x0,0x3C0,0x7E0,0x7E0,0x7F0,0xE70,0xE70,0x1E78,0x1FF8,0x3C3C,0x381C,0x781E,0x0,0x0,0x0,0x0},
+{0x0,0x1FF8,0x1FFC,0x1C00,0x1C00,0x1FC0,0x1FF8,0x1C7C,0x1C1C,0x1C3C,0x1FFC,0x1FF0,0x0,0x0,0x0,0x0},
+{0x0,0x1FC0,0x3FF8,0x3C3C,0x3C3C,0x3FF8,0x3FF0,0x3C3C,0x3C1C,0x3C1C,0x3FFC,0x3FF0,0x0,0x0,0x0,0x0},
+{0x0,0xFFC,0x1FFC,0x1E00,0x1E00,0x1E00,0x1E00,0x1E00,0x1E00,0x1E00,0x1E00,0x1E00,0x0,0x0,0x0,0x0},
+{0x0,0xFF8,0x1FF8,0x1E38,0x1E38,0x1E38,0x1E38,0x1E38,0x1E38,0x1E38,0x7FFE,0x7FFE,0x780E,0x780E,0x0,0x0},
+{0x0,0x1FF8,0x1FFC,0x1E00,0x1C00,0x1FF8,0x1FF8,0x1E00,0x1C00,0x1C00,0x1FFC,0x1FFC,0x0,0x0,0x0,0x0},
+{0x0,0x318E,0x39DE,0x3DDC,0x1FF8,0xFF0,0xFF0,0x1FF8,0x1FF8,0x39DC,0x39DE,0x71CE,0x0,0x0,0x0,0x0},
+{0x0,0xFE0,0x1FF8,0x78,0x38,0x3F0,0x7F0,0x78,0x3C,0x3C,0x3FF8,0x3FF0,0x0,0x0,0x0,0x0},
+{0x0,0x183C,0x387C,0x387C,0x38FC,0x38DC,0x39DC,0x3B9C,0x3F1C,0x3F1C,0x3E1C,0x3C1C,0x0,0x0,0x0,0x0},
+{0x3C0,0x183C,0x387C,0x387C,0x38FC,0x38DC,0x39DC,0x3B9C,0x3F1C,0x3F1C,0x3E1C,0x3C1C,0x0,0x0,0x0,0x0},
+{0x0,0x181C,0x3C3C,0x3CF0,0x3DE0,0x3FC0,0x3FC0,0x3FE0,0x3CF0,0x3C78,0x3C3C,0x3C1E,0x0,0x0,0x0,0x0},
+{0x0,0xFF8,0xFFC,0xE3C,0xE3C,0xE3C,0xE3C,0xE3C,0x1E3C,0x1E3C,0x7C3C,0x783C,0x0,0x0,0x0,0x0},
+{0x0,0x3C3C,0x3E3C,0x3E7C,0x3F7C,0x3FFC,0x3BDC,0x3BDC,0x381C,0x381C,0x381C,0x381C,0x0,0x0,0x0,0x0},
+{0x0,0x1C18,0x1C3C,0x1C3C,0x1C3C,0x1FFC,0x1FFC,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x0,0x0,0x0,0x0},
+{0x0,0x3E0,0xFF0,0x1E78,0x3C3C,0x3C1C,0x3C1C,0x3C1C,0x3C3C,0x1C3C,0x1FF8,0x7F0,0x0,0x0,0x0,0x0},
+{0x0,0x1FF8,0x1FFC,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x1C3C,0x0,0x0,0x0,0x0},
+{0x0,0x1FC0,0x1FF8,0x1C7C,0x1C1C,0x1C3C,0x1FFC,0x1FF0,0x1C00,0x1C00,0x1C00,0x1C00,0x0,0x0,0x0,0x0},
+{0x0,0x1F8,0x7F8,0xF08,0x1E00,0x1C00,0x1C00,0x1C00,0x1E00,0x1E00,0xFF8,0x3F8,0x0,0x0,0x0,0x0},
+{0x0,0x3FFC,0x3FFC,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x0,0x0,0x0,0x0},
+{0x0,0x300C,0x3C1C,0x1E3C,0xE78,0x7F0,0x7F0,0x3E0,0x1C0,0x3C0,0x1F80,0x1F00,0x0,0x0,0x0,0x0},
+{0x0,0x180,0x7F0,0x1FF8,0x39DC,0x79CE,0x71CE,0x79CE,0x39DE,0x1FFC,0xFF0,0x1C0,0x0,0x0,0x0,0x0},
+{0x0,0x381C,0x3C3C,0x1E78,0xFF0,0x7E0,0x3C0,0x7E0,0xFF0,0xE78,0x1C3C,0x381E,0x0,0x0,0x0,0x0},
+{0x0,0x3838,0x3838,0x3838,0x3838,0x3838,0x3838,0x3838,0x3838,0x3838,0x3FFE,0x3FFE,0x1E,0x1E,0x0,0x0},
+{0x0,0x381C,0x3C1C,0x3C1C,0x3C1C,0x3C3C,0x1FFC,0xF9C,0x1C,0x1C,0x1C,0x1C,0x0,0x0,0x0,0x0},
+{0x0,0x318C,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x3FFC,0x3FFC,0x0,0x0,0x0,0x0},
+{0x0,0x318C,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x3FFE,0x3FFE,0xE,0xE,0x0,0x0},
+{0x0,0x3E00,0x7F00,0xF00,0xF00,0xF00,0xFF8,0xF3C,0xF1E,0xF1E,0xFFC,0xFF0,0x0,0x0,0x0,0x0},
+{0x0,0x300C,0x780E,0x780E,0x780E,0x780E,0x7FCE,0x79EE,0x78EE,0x79EE,0x7FCE,0x7F0E,0x0,0x0,0x0,0x0},
+{0x0,0x1800,0x3C00,0x3C00,0x3C00,0x3F80,0x3FF8,0x3C7C,0x3C3C,0x3C3C,0x3FF8,0x3FF0,0x0,0x0,0x0,0x0},
+{0x0,0xF80,0x1FE0,0x18F0,0x78,0x38,0xFF8,0xFF8,0x38,0x78,0x1FF0,0x1FE0,0x0,0x0,0x0,0x0},
+{0x0,0x7070,0x79FC,0x79DE,0x7B9E,0x7F8E,0x7F8E,0x7F8E,0x7B8E,0x7BDE,0x79FC,0x78F8,0x0,0x0,0x0,0x0},
+{0x0,0x1FC,0xFFE,0x1F1E,0x1C1E,0x1E1E,0xFFE,0x7FE,0x79E,0xF1E,0x1E1E,0x3C1E,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0xFF0,0x1FF8,0x3C,0x1FFC,0x3FFC,0x3C3C,0x3FFC,0x1FFC,0x0,0x0,0x0,0x0},
+{0x0,0x7F0,0x1F80,0x3800,0x3FF0,0x3FF8,0x3C3C,0x3C1C,0x3C1C,0x3C3C,0x1FF8,0xFF0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x3FF0,0x3FF8,0x3C38,0x3FF0,0x3FF8,0x3C3C,0x3FFC,0x3FF0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0xFF8,0xFF8,0xE00,0xE00,0xE00,0xE00,0xE00,0xE00,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0xFF8,0x1FF8,0x1E38,0x1E38,0x1E38,0x1E38,0x3FFC,0x3FFE,0x300E,0x300E,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x7F0,0x1FF8,0x3C1C,0x3FFC,0x3FFC,0x3C00,0x1FFC,0xFFC,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x39DE,0x3DFC,0x1FF8,0xFF0,0x1FF8,0x1FDC,0x39DC,0x71CE,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0xFE0,0x1FF8,0x78,0x7F0,0x7F0,0x38,0x1FF8,0x1FF0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C3C,0x1C7C,0x1CFC,0x1DFC,0x1FBC,0x1F3C,0x1E3C,0x1E3C,0x0,0x0,0x0,0x0},
+{0x0,0xE70,0x7E0,0x0,0x1C3C,0x1C7C,0x1CFC,0x1DFC,0x1FBC,0x1F3C,0x1E3C,0x1E3C,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C3C,0x1CF0,0x1FE0,0x1FC0,0x1FE0,0x1C70,0x1C38,0x1C1C,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0xFFC,0xFFC,0xF1C,0xF1C,0xF1C,0xE1C,0x3E1C,0x3C1C,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x3C3C,0x3E7C,0x3E7C,0x3FFC,0x3BFC,0x3BDC,0x39DC,0x381C,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C38,0x1C38,0x1C38,0x1FF8,0x1FF8,0x1C38,0x1C38,0x1C38,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x7F0,0x1FF8,0x3C3C,0x3C1C,0x3C1C,0x3C3C,0x1FF8,0xFF0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1FF8,0x1FF8,0x1C38,0x1C38,0x1C38,0x1C38,0x1C38,0x1C38,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1DF0,0x1FF8,0x1E3C,0x1C1C,0x1C1C,0x1C3C,0x1FFC,0x1DF0,0x1C00,0x1C00,0x1C00,0x0},
+{0x0,0x0,0x0,0x0,0x7F8,0xFF8,0x1E00,0x1C00,0x1C00,0x1E00,0xFF8,0x7F8,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1FF8,0x1FF8,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x3C0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x381C,0x3C3C,0x1E38,0xE70,0xFF0,0x7E0,0x3E0,0x3C0,0x380,0x1F80,0x3E00,0x0},
+{0x0,0x1C0,0x1C0,0x1C0,0x7E0,0x1FF8,0x39DC,0x39DC,0x39DC,0x39DC,0x1FF8,0xFF0,0x1C0,0x1C0,0x1C0,0x0},
+{0x0,0x0,0x0,0x0,0x1C3C,0xE78,0x7F0,0x3E0,0x7E0,0xFF0,0x1E78,0x3C3C,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x3870,0x3870,0x3870,0x3870,0x3870,0x3870,0x3FFC,0x3FFC,0xC,0xC,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C38,0x1C38,0x1C38,0x1FF8,0xFF8,0x38,0x38,0x38,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x39CC,0x39DC,0x39DC,0x39DC,0x39DC,0x39DC,0x3FFC,0x3FFC,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x339C,0x7B9C,0x7B9C,0x7B9C,0x7B9C,0x7B9C,0x7FFE,0x7FFE,0xE,0xE,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x7F00,0x7F00,0xF00,0xFF8,0xFFC,0xF1E,0xFFC,0xFF8,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x781E,0x781E,0x781E,0x7F1E,0x7FDE,0x79DE,0x7FDE,0x7F9E,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C00,0x1C00,0x1C00,0x1FF0,0x1FF8,0x1C38,0x1FF8,0x1FF0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1FE0,0x1FF0,0x78,0xFF8,0xFF8,0x78,0x1FF0,0x1FE0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x30F0,0x7BF8,0x7B9C,0x7F9E,0x7F1E,0x7B9C,0x7BFC,0x79F0,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x7FC,0x1FFC,0x1C3C,0x1FFC,0x7FC,0x7BC,0xF3C,0x3E3C,0x0,0x0,0x0,0x0}};
+
+static const u16 lat[8][16] = {
+{0x30,0xF0,0x1C0,0x0,0xFF0,0x1FF8,0x3C,0x1FFC,0x3FFC,0x3C3C,0x3FFC,0x1FFC,0x0,0x0,0x0,0x0},
+{0x10,0x70,0xE0,0x0,0x7F0,0x1FF8,0x3C1C,0x3FFC,0x3FFC,0x3C00,0x1FFC,0xFFC,0x0,0x0,0x0,0x0},
+{0x30,0xF0,0x1C0,0x0,0xFC0,0xFC0,0x1C0,0x1C0,0x1C0,0x1C0,0x1FFC,0x1FFE,0x0,0x0,0x0,0x0},
+{0x30,0xF0,0x1C0,0x0,0x7F0,0x1FF8,0x3C3C,0x3C1C,0x3C1C,0x3C3C,0x1FF8,0xFF0,0x0,0x0,0x0,0x0},
+{0x30,0xF0,0x1C0,0x0,0x1C38,0x1C38,0x1C38,0x1C38,0x1C38,0x1C38,0x1FF8,0xFB8,0x0,0x0,0x0,0x0},
+{0x0,0xFB0,0xCE0,0x0,0x1DF0,0x1FF8,0x1E38,0x1C38,0x1C38,0x1C38,0x1C38,0x1C38,0x0,0x0,0x0,0x0},
+{0x0,0x0,0x0,0x0,0x1C0,0x1C0,0x0,0x1C0,0x1C0,0x3C0,0xF00,0x1E00,0x1C00,0x1FF8,0x7E0,0x0},
+{0x0,0x0,0x0,0x0,0x1C0,0x3C0,0x0,0x180,0x180,0x1C0,0x3C0,0x3C0,0x3C0,0x3C0,0x1C0,0x0}};
+
+static void cyrillic_font(PrintConsole *con) {
+    static u16 font[256 * 16] __attribute__((aligned(16)));
+    memcpy(font, con->font.gfx, sizeof(font));
+    memcpy(&font[0xA8 * 16], cyr[0], 32);
+    memcpy(&font[0xB8 * 16], cyr[1], 32);
+    memcpy(&font[0xC0 * 16], cyr[2], 64 * 32);
+    memcpy(&font[0x80 * 16], lat, sizeof(lat));
+    con->font.gfx = font;
+}
+
+static int latin(unsigned u) {
+    static const unsigned t[8] = { 0xE1, 0xE9, 0xED, 0xF3, 0xFA, 0xF1, 0xBF, 0xA1 };
+    for (int i = 0; i < 8; i++) if (t[i] == u) return 0x80 + i;
+    return '?';
+}
+
+/* UTF-8 to the console's one byte per letter; only for printing */
+static const char *ru(const char *s) {
+    static char bufs[8][800];
+    static int slot = 0;
+    char *out = bufs[slot = (slot + 1) % 8];
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n < 799) {
+        unsigned c = *p++;
+        if (c >= 0x80) {
+            unsigned u = c & (c >= 0xF0 ? 0x07 : c >= 0xE0 ? 0x0F : 0x1F);
+            while ((*p & 0xC0) == 0x80) u = (u << 6) | (*p++ & 0x3F);
+            c = u >= 0x410 && u <= 0x44F ? u - 0x410 + 0xC0 : u == 0x401 ? 0xA8 : u == 0x451 ? 0xB8 : latin(u);
+        }
+        out[n++] = c;
+    }
+    out[n] = 0;
+    return out;
+}
+
+static int lang_ui = 0; /* 0 English, 1 Russian, 2 Spanish */
+static const char *T(const char *en, const char *rus, const char *es) { return lang_ui == 1 ? rus : lang_ui == 2 ? es : en; }
+
 static u64 keys(void) { padUpdate(&pad); return padGetButtonsDown(&pad); }
 static void report(const char *what, Result rc) {
     if (R_SUCCEEDED(rc)) snprintf(status, sizeof(status), "%s: OK", what);
@@ -75,7 +193,7 @@ static void header(void) {
     snprintf(c, sizeof(c), "%.1f GB", sd / 1073741824.0);
     snprintf(b, sizeof(b), "%u%%", bat);
     snprintf(t, sizeof(t), "%d C", temp);
-    printf("\x1b[1;1H%-10s|%-6s|%-13s|%-13s|%-8s|%-6s|%s", "Firmware", "Lang", "NAND free", "SD free", "Time", "Batt", "Temp");
+    printf("\x1b[1;1H%-10s|%-6s|%-13s|%-13s|%-8s|%-6s|%s", ru(T("Firmware", "Прошивка", "Firmware")), ru(T("Lang", "Язык", "Idioma")), ru(T("NAND free", "NAND своб.", "NAND libre")), ru(T("SD free", "SD своб.", "SD libre")), ru(T("Time", "Время", "Hora")), ru(T("Batt", "Заряд", "Bat.")), ru(T("Temp", "Темп", "Temp")));
     printf("\x1b[2;1H%-10s|%-6.6s|%-13s|%-13s|%-8s|%-6s|%s", fw.display_version, (char *)&lang, n, c, clock, b, t);
     printf("\x1b[3;1H-------------------------------------------------------------------------------");
     for (int y = 4; y <= 40; y++) printf("\x1b[%d;5H|", y);
@@ -97,11 +215,12 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
         if (n && (k & (HidNpadButton_A | HidNpadButton_X))) { if (btn) *btn = k; return *cur; }
         clear();
         header();
-        printf("\x1b[5;8H%s", title);
+        printf("\x1b[5;8H%.70s", ru(title));
         int top = *cur / ROWS * ROWS;
         for (int i = top; i < n && i < top + ROWS; i++)
-            printf("\x1b[%d;1H%3d\x1b[%d;7H%c %.55s", 7 + i - top, i + 1, 7 + i - top, i == *cur ? '>' : ' ', names[i]);
-        printf("\x1b[39;8HA: select  X: delete (lists)  B: back\x1b[40;8H%.70s", status);
+            printf("\x1b[%d;1H%3d\x1b[%d;7H%c %.55s", 7 + i - top, i + 1, 7 + i - top, i == *cur ? '>' : ' ', ru(names[i]));
+        printf("\x1b[39;8H%s", ru(T("A: select  X: delete (lists)  B: back", "A: выбрать  X: удалить  B: назад", "A: elegir  X: borrar  B: volver")));
+        printf("\x1b[40;8H%.70s", ru(status));
         consoleUpdate(NULL);
     }
     return -1;
@@ -110,7 +229,8 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
 /* Destructive actions need ZL+ZR held together with A */
 static bool confirm(const char *what) {
     clear();
-    printf("DELETE %s ?\n\nHold ZL+ZR and press A. B: cancel\n", what);
+    printf("%s %s ?\n\n", ru(T("DELETE", "УДАЛИТЬ", "BORRAR")), ru(what));
+    printf("%s\n", ru(T("Hold ZL+ZR and press A. B: cancel", "Держите ZL+ZR и нажмите A. B: отмена", "Mantén ZL+ZR y pulsa A. B: cancelar")));
     consoleUpdate(NULL);
     while (appletMainLoop()) {
         u64 k = keys(), h = padGetButtons(&pad);
@@ -125,7 +245,7 @@ static int load_games(void) {
     static NsApplicationControlData data;
     s32 n = 0;
     Result rc = nsListApplicationRecord(rec, MAX, 0, &n);
-    if (R_FAILED(rc)) { report("Game list", rc); return 0; }
+    if (R_FAILED(rc)) { report(T("Game list", "Список игр", "Lista de juegos"), rc); return 0; }
     for (int i = 0; i < n; i++) {
         u64 size = 0; NacpLanguageEntry *e = NULL;
         ids[i] = rec[i].application_id;
@@ -140,15 +260,15 @@ static int load_games(void) {
 static void games(void) {
     int cur = 0, i; u64 b;
     int n = load_games();
-    while ((i = menu("Games (A: launch)", n, &cur, &b)) >= 0) {
+    while ((i = menu(T("Games (A: launch)", "Игры (A: запуск)", "Juegos (A: abrir)"), n, &cur, &b)) >= 0) {
         if (b & HidNpadButton_X) {
             if (confirm(names[i])) {
-                report("Delete (saves are kept)", nsDeleteApplicationEntity(ids[i]));
+                report(T("Delete (saves are kept)", "Удаление (сейвы сохранены)", "Borrado (partidas intactas)"), nsDeleteApplicationEntity(ids[i]));
                 n = load_games(); cur = 0;
             }
         } else {
             appletRequestLaunchApplication(ids[i], NULL);
-            snprintf(status, sizeof(status), "Launch requested");
+            snprintf(status, sizeof(status), T("Launch requested", "Запуск запрошен", "Abriendo..."));
         }
     }
 }
@@ -173,10 +293,10 @@ static int load_nro(const char *dir, int n, int depth) {
 static bool homebrew(void) {
     int cur = 0, i; u64 b;
     int n = load_nro("sdmc:/switch", 0, 2);
-    while ((i = menu("Homebrew (A: launch)", n, &cur, &b)) >= 0) {
+    while ((i = menu(T("Homebrew (A: launch)", "Homebrew (A: запуск)", "Homebrew (A: abrir)"), n, &cur, &b)) >= 0) {
         if (b & HidNpadButton_X) {
             if (confirm(names[i])) {
-                snprintf(status, sizeof(status), remove(names[i]) ? "Delete failed" : "Deleted");
+                snprintf(status, sizeof(status), remove(names[i]) ? T("Delete failed", "Не удалось удалить", "No se pudo borrar") : T("Deleted", "Удалено", "Borrado"));
                 n = load_nro("sdmc:/switch", 0, 2); cur = 0;
             }
         } else if (envHasNextLoad()) {
@@ -191,12 +311,26 @@ static bool homebrew(void) {
 
 static void background(void) {
     int cur = theme;
-    for (int i = 0; i < 8; i++) strcpy(names[i], themes[i].name);
-    int i = menu("Background", 8, &cur, NULL);
+    for (int i = 0; i < 8; i++) {
+        const char *t[] = { T("Black", "Чёрный", "Negro"), T("Blue", "Синий", "Azul"), T("Red", "Красный", "Rojo"), T("Magenta", "Пурпурный", "Magenta"), T("White", "Белый", "Blanco"), T("Yellow", "Жёлтый", "Amarillo"), T("Cyan", "Голубой", "Cian"), T("Green", "Зелёный", "Verde") };
+        strcpy(names[i], t[i]);
+    }
+    int i = menu(T("Background", "Фон", "Fondo"), 8, &cur, NULL);
     if (i < 0) return;
     theme = i;
     FILE *f = fopen(CFG, "w");
     if (f) { fprintf(f, "%d", theme); fclose(f); }
+}
+
+#define LANG_CFG "sdmc:/switch/multitool_lang.cfg"
+static void language(void) {
+    int cur = lang_ui;
+    strcpy(names[0], "English"); strcpy(names[1], "Русский"); strcpy(names[2], "Español");
+    int i = menu(T("Language", "Язык", "Idioma"), 3, &cur, NULL);
+    if (i < 0) return;
+    lang_ui = i;
+    FILE *f = fopen(LANG_CFG, "w");
+    if (f) { fprintf(f, "%d", i); fclose(f); }
 }
 
 static void web(void) {
@@ -210,7 +344,7 @@ static void web(void) {
     WebCommonConfig c; WebCommonReply r;
     rc = webPageCreate(&c, url);
     if (R_SUCCEEDED(rc)) { webConfigSetWhitelist(&c, "^http*"); rc = webConfigShow(&c, &r); }
-    report("Web (needs title mode)", rc);
+    report(T("Web (needs title mode)", "Браузер (через R на игре)", "Navegador (abre con R)"), rc);
 }
 
 static void info(void) {
@@ -226,8 +360,8 @@ static void info(void) {
     snprintf(status, sizeof(status), "FW %s | Battery %u%% | IP %u.%u.%u.%u", fw.display_version, bat,
              ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24);
     clear();
-    printf("%s\n\nSD:   %ld / %ld MB free\nNAND: %ld / %ld MB free\n\nB: back\n",
-           status, sdf >> 20, sdt >> 20, nf >> 20, nt >> 20);
+    { char t[600]; snprintf(t, sizeof(t), T("%s\n\nSD:   %ld / %ld MB free\nNAND: %ld / %ld MB free\n\nB: back\n", "%s\n\nSD:   %ld / %ld МБ свободно\nNAND: %ld / %ld МБ свободно\n\nB: назад\n", "%s\n\nSD:   %ld / %ld MB libres\nNAND: %ld / %ld MB libres\n\nB: volver\n"),
+           status, sdf >> 20, sdt >> 20, nf >> 20, nt >> 20); printf("%s", ru(t)); }
     consoleUpdate(NULL);
     while (appletMainLoop() && !(keys() & HidNpadButton_B));
 }
@@ -243,7 +377,7 @@ static void brightness(void) {
         v = v > 1 ? 1 : v < 0.1f ? 0.1f : v;
         lblSetCurrentBrightnessSetting(v);
         clear();
-        printf("Brightness: %d%%\n\nLeft/Right: change  B: back\n", (int)(v * 100 + 0.5f));
+        { char t[600]; snprintf(t, sizeof(t), T("Brightness: %d%%\n\nLeft/Right: change  B: back\n", "Яркость: %d%%\n\nВлево/вправо: изменить  B: назад\n", "Brillo: %d%%\n\nIzq./der.: cambiar  B: volver\n"), (int)(v * 100 + 0.5f)); printf("%s", ru(t)); }
         consoleUpdate(NULL);
     }
 }
@@ -257,7 +391,7 @@ static void padtest(void) {
         HidAnalogStickState l = padGetStickPos(&pad, 0), r = padGetStickPos(&pad, 1);
         static const char *bn[] = {"A","B","X","Y","LStick","RStick","L","R","ZL","ZR","+","-","Left","Up","Right","Down"};
         clear();
-        printf("Controller test (hold + and - to exit)\n\nLeft stick:  %6d %6d\nRight stick: %6d %6d\n\nPressed: ", l.x, l.y, r.x, r.y);
+        { char t[600]; snprintf(t, sizeof(t), T("Controller test (hold + and - to exit)\n\nLeft stick:  %6d %6d\nRight stick: %6d %6d\n\nPressed: ", "Тест контроллеров (выход: держать + и -)\n\nЛевый стик:  %6d %6d\nПравый стик: %6d %6d\n\nНажато: ", "Prueba de mandos (salir: mantén + y -)\n\nStick izq.: %6d %6d\nStick der.: %6d %6d\n\nPulsado: "), l.x, l.y, r.x, r.y); printf("%s", ru(t)); }
         for (int i = 0; i < 16; i++) if (h & (1ULL << i)) printf("%s ", bn[i]);
                 if (h & HidNpadButton_AnySL) printf("SL ");
         if (h & HidNpadButton_AnySR) printf("SR ");
@@ -294,7 +428,7 @@ static bool copy_tree(const char *src, const char *dst) {
 static void backup(void) {
     int cur = 0, i;
     int n = load_games();
-    while ((i = menu("Backup saves: choose game", n, &cur, NULL)) >= 0) {
+    while ((i = menu(T("Backup saves: choose game", "Бэкап: выберите игру", "Copia: elige un juego"), n, &cur, NULL)) >= 0) {
         u64 game = ids[i];
         AccountUid users[ACC_USER_LIST_SIZE];
         s32 count = 0; int u = 0;
@@ -305,9 +439,9 @@ static void backup(void) {
                 accountProfileGet(&p, NULL, &base);
                 accountProfileClose(&p);
             }
-            snprintf(names[k], 256, "%s (user %d)", base.nickname, k + 1);
+            snprintf(names[k], 256, T("%s (user %d)", "%s (польз. %d)", "%s (usuario %d)"), base.nickname, k + 1);
         }
-        int k = menu("Choose user", count, &u, NULL);
+        int k = menu(T("Choose user", "Выберите пользователя", "Elige usuario"), count, &u, NULL);
         if (k >= 0) {
             Result rc = fsdevMountSaveData("save", game, users[k]);
             if (R_SUCCEEDED(rc)) {
@@ -319,8 +453,8 @@ static void backup(void) {
                 snprintf(dst, sizeof(dst), "sdmc:/backup/saves/%016lX/%ld_u%d", game, (long)time(NULL), k + 1);
                 bool ok = copy_tree("save:/", dst);
                 fsdevUnmountDevice("save");
-                snprintf(status, sizeof(status), ok ? "Backup saved to /backup/saves" : "Backup FAILED or incomplete");
-            } else report("Open save (close the game first)", rc);
+                snprintf(status, sizeof(status), ok ? T("Backup saved to /backup/saves", "Сейв скопирован в /backup/saves", "Copia guardada en /backup/saves") : T("Backup FAILED or incomplete", "Бэкап НЕ удался или неполный", "La copia FALLÓ o está incompleta"));
+            } else report(T("Open save (close the game first)", "Открытие сейва (закройте игру)", "Abrir partida (cierra el juego)"), rc);
         }
         n = load_games();
     }
@@ -349,7 +483,7 @@ static void files(void) {
         char p[800];
         snprintf(p, sizeof(p), "%s%s", dir, names[i]);
         if (b & HidNpadButton_X) {
-            if (confirm(p)) snprintf(status, sizeof(status), remove(p) ? "Delete failed (folder not empty?)" : "Deleted");
+            if (confirm(p)) snprintf(status, sizeof(status), remove(p) ? T("Delete failed (folder not empty?)", "Не удалено (папка не пуста?)", "No borrado (¿carpeta no vacía?)") : T("Deleted", "Удалено", "Borrado"));
         } else if (p[strlen(p) - 1] == '/' && strlen(p) < sizeof(dir)) { strcpy(dir, p); cur = 0; }
     }
 }
@@ -436,12 +570,12 @@ static void command(int c, int *pasv, char *cwd, char *line, u32 ip) {
 static void ftp(void) {
     u32 ip = 0;
     nifmGetCurrentIpAddress(&ip);
-    if (!ip || R_FAILED(socketInitializeDefault())) { snprintf(status, sizeof(status), "No network"); return; }
+    if (!ip || R_FAILED(socketInitializeDefault())) { snprintf(status, sizeof(status), T("No network", "Нет сети", "Sin red")); return; }
     int srv = listener(5000), c = -1, pasv = -1;
     char cwd[256] = "/";
     while (srv >= 0 && appletMainLoop() && !(keys() & HidNpadButton_B)) {
         clear();
-        printf("FTP server: ftp://%u.%u.%u.%u:5000\nAnyone on this Wi-Fi can connect. Use at home only.\n%s\n\nB: stop", ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24, c < 0 ? "Waiting..." : "Connected");
+        { char t[600]; snprintf(t, sizeof(t), T("FTP server: ftp://%u.%u.%u.%u:5000\nAnyone on this Wi-Fi can connect. Use at home only.\n%s\n\nB: stop", "FTP-сервер: ftp://%u.%u.%u.%u:5000\nПодключиться может любой в этой Wi-Fi сети.\n%s\n\nB: стоп", "Servidor FTP: ftp://%u.%u.%u.%u:5000\nCualquiera en esta Wi-Fi puede conectarse.\n%s\n\nB: parar"), ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24, c < 0 ? T("Waiting...", "Ожидание...", "Esperando...") : T("Connected", "Подключено", "Conectado")); printf("%s", ru(t)); }
         consoleUpdate(NULL);
         if (c < 0) {
             c = wait_accept(srv, 0);
@@ -459,31 +593,54 @@ static void ftp(void) {
     }
     if (c >= 0) close(c);
     if (pasv >= 0) close(pasv);
-    if (srv >= 0) close(srv); else snprintf(status, sizeof(status), "FTP: cannot open port");
+    if (srv >= 0) close(srv); else snprintf(status, sizeof(status), T("FTP: cannot open port", "FTP: порт занят", "FTP: no se puede abrir el puerto"));
     socketExit();
 }
 
 int main(void) {
-    consoleInit(NULL);
+    cyrillic_font(consoleInit(NULL));
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     setInitialize(); setsysInitialize(); nsInitialize(); lblInitialize(); psmInitialize(); spsmInitialize();
     nifmInitialize(NifmServiceType_System);
     tsInitialize(); timeInitialize();
     accountInitialize(AccountServiceType_System);
+    u64 code = 0;
+    setGetSystemLanguage(&code);
+    lang_ui = !strncmp((char *)&code, "ru", 2) ? 1 : !strncmp((char *)&code, "es", 2) ? 2 : 0;
+    FILE *lf = fopen(LANG_CFG, "r");
+    if (lf) { if (fscanf(lf, "%d", &lang_ui) != 1 || lang_ui < 0 || lang_ui > 2) lang_ui = 0; fclose(lf); }
     FILE *f = fopen(CFG, "r");
     if (f) { if (fscanf(f, "%d", &theme) != 1 || theme < 0 || theme > 7) theme = 0; fclose(f); }
 
-    static const char *items[] = { "Games", "Homebrew", "System info / storage", "Brightness",
-        "Toggle Wi-Fi", "Toggle Bluetooth", "Album", "Mii editor", "Web browser", "Controllers",
-        "Reboot", "Power off", "Background", "Backup saves", "File manager", "FTP server", "Controller test", "Exit" };
     int cur = 0;
     while (appletMainLoop()) {
-        for (int i = 0; i < 18; i++) strcpy(names[i], items[i]);
-        int c = menu("MultiTool", 18, &cur, NULL);
+        const char *items[] = {
+            T("Games", "Игры", "Juegos"),
+            T("Homebrew", "Homebrew", "Homebrew"),
+            T("System info / storage", "Система и память", "Sistema y memoria"),
+            T("Brightness", "Яркость", "Brillo"),
+            T("Toggle Wi-Fi", "Wi-Fi вкл/выкл", "Activar/desactivar Wi-Fi"),
+            T("Toggle Bluetooth", "Bluetooth вкл/выкл", "Activar/desactivar Bluetooth"),
+            T("Album", "Альбом", "Álbum"),
+            T("Mii editor", "Редактор Mii", "Editor de Mii"),
+            T("Web browser", "Браузер", "Navegador"),
+            T("Controllers", "Контроллеры", "Mandos"),
+            T("Reboot", "Перезагрузка", "Reiniciar"),
+            T("Power off", "Выключить", "Apagar"),
+            T("Background", "Фон", "Fondo"),
+            T("Backup saves", "Бэкап сейвов", "Copia de partidas"),
+            T("File manager", "Файловый менеджер", "Gestor de archivos"),
+            T("FTP server", "FTP-сервер", "Servidor FTP"),
+            T("Controller test", "Тест контроллеров", "Prueba de mandos"),
+            T("Language", "Язык", "Idioma"),
+            T("Exit", "Выход", "Salir") };
+        for (int i = 0; i < 19; i++) strcpy(names[i], items[i]);
+        int c = menu("MultiTool-NX", 19, &cur, NULL);
         status[0] = 0;
         bool on = false;
-        if (c < 0 || c == 17) break;
+        if (c < 0 || c == 18) break;
+        if (c == 17) language();
         if (c == 13) backup();
         if (c == 14) files();
         if (c == 15) ftp();
