@@ -4,6 +4,11 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <time.h>
+#include <errno.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 
 #define MAX 256
 #define ROWS 30
@@ -240,6 +245,219 @@ static void brightness(void) {
     }
 }
 
+/* ---------- controller test ---------- */
+static void padtest(void) {
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        u64 h = padGetButtons(&pad);
+        if ((h & HidNpadButton_Plus) && (h & HidNpadButton_Minus)) break;
+        HidAnalogStickState l = padGetStickPos(&pad, 0), r = padGetStickPos(&pad, 1);
+        static const char *bn[] = {"A","B","X","Y","LStick","RStick","L","R","ZL","ZR","+","-","Left","Up","Right","Down"};
+        clear();
+        printf("Controller test (hold + and - to exit)\n\nLeft stick:  %6d %6d\nRight stick: %6d %6d\n\nPressed: ", l.x, l.y, r.x, r.y);
+        for (int i = 0; i < 16; i++) if (h & (1ULL << i)) printf("%s ", bn[i]);
+        consoleUpdate(NULL);
+    }
+}
+
+/* ---------- save backup (copy only, saves are never written) ---------- */
+static bool copy_tree(const char *src, const char *dst) {
+    DIR *d = opendir(src);
+    if (!d) return false;
+    mkdir(dst, 0777);
+    bool ok = true;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char a[768], b[768];
+        snprintf(a, sizeof(a), "%s/%s", src, e->d_name);
+        snprintf(b, sizeof(b), "%s/%s", dst, e->d_name);
+        if (e->d_type == DT_DIR) { ok &= copy_tree(a, b); continue; }
+        FILE *in = fopen(a, "rb"), *out = fopen(b, "wb");
+        static char buf[0x10000];
+        size_t got;
+        if (in && out) {
+            while ((got = fread(buf, 1, sizeof(buf), in))) ok &= fwrite(buf, 1, got, out) == got;
+            ok &= !ferror(in);
+        } else ok = false;
+        if (in) fclose(in);
+        if (out && fclose(out)) ok = false;
+    }
+    closedir(d);
+    return ok;
+}
+
+static void backup(void) {
+    int cur = 0, i;
+    int n = load_games();
+    while ((i = menu("Backup saves: choose game", n, &cur, NULL)) >= 0) {
+        u64 game = ids[i];
+        AccountUid users[ACC_USER_LIST_SIZE];
+        s32 count = 0; int u = 0;
+        accountListAllUsers(users, ACC_USER_LIST_SIZE, &count);
+        for (int k = 0; k < count; k++) {
+            AccountProfile p; AccountProfileBase base = {0};
+            if (R_SUCCEEDED(accountGetProfile(&p, users[k]))) {
+                accountProfileGet(&p, NULL, &base);
+                accountProfileClose(&p);
+            }
+            snprintf(names[k], 256, "%s (user %d)", base.nickname, k + 1);
+        }
+        int k = menu("Choose user", count, &u, NULL);
+        if (k >= 0) {
+            Result rc = fsdevMountSaveData("save", game, users[k]);
+            if (R_SUCCEEDED(rc)) {
+                char dst[256];
+                mkdir("sdmc:/backup", 0777);
+                mkdir("sdmc:/backup/saves", 0777);
+                snprintf(dst, sizeof(dst), "sdmc:/backup/saves/%016lX", game);
+                mkdir(dst, 0777);
+                snprintf(dst, sizeof(dst), "sdmc:/backup/saves/%016lX/%ld_u%d", game, (long)time(NULL), k + 1);
+                bool ok = copy_tree("save:/", dst);
+                fsdevUnmountDevice("save");
+                snprintf(status, sizeof(status), ok ? "Backup saved to /backup/saves" : "Backup FAILED or incomplete");
+            } else report("Open save (close the game first)", rc);
+        }
+        n = load_games();
+    }
+}
+
+/* ---------- file manager ---------- */
+static void files(void) {
+    char dir[512] = "sdmc:/";
+    int cur = 0; u64 b;
+    while (appletMainLoop()) {
+        int n = 0;
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        while (d && n < MAX && (e = readdir(d)))
+            snprintf(names[n++], 256, "%.250s%s", e->d_name, e->d_type == DT_DIR ? "/" : "");
+        if (d) closedir(d);
+        if (cur >= n) cur = 0;
+        int i = menu(dir, n, &cur, &b);
+        if (i < 0) {
+            if (!strcmp(dir, "sdmc:/")) return;
+            dir[strlen(dir) - 1] = 0;
+            strrchr(dir, '/')[1] = 0;
+            cur = 0;
+            continue;
+        }
+        char p[800];
+        snprintf(p, sizeof(p), "%s%s", dir, names[i]);
+        if (b & HidNpadButton_X) {
+            if (confirm(p)) snprintf(status, sizeof(status), remove(p) ? "Delete failed (folder not empty?)" : "Deleted");
+        } else if (p[strlen(p) - 1] == '/' && strlen(p) < sizeof(dir)) { strcpy(dir, p); cur = 0; }
+    }
+}
+
+/* ---------- FTP server: passive mode, local network only ---------- */
+static void say(int fd, const char *t) { send(fd, t, strlen(t), 0); }
+
+static int listener(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof(a)) || listen(fd, 1)) { if (fd >= 0) close(fd); return -1; }
+    return fd;
+}
+
+static int wait_accept(int fd, int ms) {
+    struct pollfd p = { fd, POLLIN, 0 };
+    if (poll(&p, 1, ms) <= 0) return -1;
+    int c = accept(fd, NULL, NULL);
+    struct timeval tv = { 10, 0 };
+    if (c >= 0) setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return c;
+}
+
+static void command(int c, int *pasv, char *cwd, char *line, u32 ip) {
+    static char buf[0x8000];
+    char *arg = strchr(line, ' ');
+    if (arg) *arg++ = 0; else arg = "";
+    char v[600], p[640];
+    if (arg[0] == '/') snprintf(v, sizeof(v), "%s", arg);
+    else snprintf(v, sizeof(v), "%s%s%s", cwd, cwd[1] ? "/" : "", arg);
+    if (strstr(v, "..")) { say(c, "550 No\r\n"); return; }
+    snprintf(p, sizeof(p), "sdmc:%s", v);
+    if (!strcasecmp(line, "USER") || !strcasecmp(line, "PASS")) say(c, "230 OK\r\n");
+    else if (!strcasecmp(line, "SYST")) say(c, "215 UNIX Type: L8\r\n");
+    else if (!strcasecmp(line, "TYPE")) say(c, "200 OK\r\n");
+    else if (!strcasecmp(line, "PWD")) { snprintf(buf, 700, "257 \"%s\"\r\n", cwd); say(c, buf); }
+    else if (!strcasecmp(line, "CWD") || !strcasecmp(line, "CDUP")) {
+        if (!strcasecmp(line, "CDUP")) { char *q = strrchr(cwd, '/'); q[q == cwd] = 0; say(c, "250 OK\r\n"); return; }
+        DIR *d = opendir(p);
+        if (d && strlen(v) < 256) { strcpy(cwd, v); say(c, "250 OK\r\n"); } else say(c, "550 No folder\r\n");
+        if (d) closedir(d);
+    } else if (!strcasecmp(line, "PASV")) {
+        if (*pasv < 0) *pasv = listener(5001);
+        snprintf(buf, 100, "227 Passive (%u,%u,%u,%u,19,137)\r\n", ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24);
+        say(c, *pasv < 0 ? "425 No port\r\n" : buf);
+    } else if (!strcasecmp(line, "LIST") || !strcasecmp(line, "RETR") || !strcasecmp(line, "STOR")) {
+        bool list = !strcasecmp(line, "LIST"), store = !strcasecmp(line, "STOR");
+        DIR *d = NULL; FILE *f = NULL;
+        if (list) { snprintf(p, sizeof(p), "sdmc:%s", cwd); d = opendir(p); }
+        else if (store && !access(p, F_OK)) { say(c, "550 File exists, not overwritten\r\n"); return; }
+        else f = fopen(p, store ? "wb" : "rb");
+        if (!d && !f) { say(c, "550 Failed\r\n"); return; }
+        say(c, "150 Opening\r\n");
+        int dc = *pasv >= 0 ? wait_accept(*pasv, 10000) : -1;
+        bool ok = dc >= 0;
+        if (ok && list) {
+            struct dirent *e;
+            while ((e = readdir(d))) {
+                char full[900]; struct stat st = {0};
+                snprintf(full, sizeof(full), "%s/%s", p, e->d_name);
+                stat(full, &st);
+                snprintf(buf, 700, "%crw-rw-rw- 1 nx nx %ld Jan 1 2026 %s\r\n", e->d_type == DT_DIR ? 'd' : '-', (long)st.st_size, e->d_name);
+                say(dc, buf);
+            }
+        } else if (ok && store) {
+            int got;
+            while ((got = recv(dc, buf, sizeof(buf), 0)) > 0) ok &= fwrite(buf, 1, got, f) == (size_t)got;
+            ok &= got == 0;
+        } else if (ok) {
+            size_t got;
+            while (ok && (got = fread(buf, 1, sizeof(buf), f))) ok = send(dc, buf, got, 0) == (ssize_t)got;
+        }
+        if (d) closedir(d);
+        if (f && fclose(f)) ok = false;
+        if (dc >= 0) close(dc);
+        say(c, ok ? "226 Done\r\n" : "426 Failed\r\n");
+    } else if (!strcasecmp(line, "QUIT")) say(c, "221 Bye\r\n");
+    else say(c, "502 Not supported\r\n");
+}
+
+static void ftp(void) {
+    u32 ip = 0;
+    nifmGetCurrentIpAddress(&ip);
+    if (!ip || R_FAILED(socketInitializeDefault())) { snprintf(status, sizeof(status), "No network"); return; }
+    int srv = listener(5000), c = -1, pasv = -1;
+    char cwd[256] = "/";
+    while (srv >= 0 && appletMainLoop() && !(keys() & HidNpadButton_B)) {
+        clear();
+        printf("FTP server: ftp://%u.%u.%u.%u:5000\nAnyone on this Wi-Fi can connect. Use at home only.\n%s\n\nB: stop", ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, ip >> 24, c < 0 ? "Waiting..." : "Connected");
+        consoleUpdate(NULL);
+        if (c < 0) {
+            c = wait_accept(srv, 0);
+            if (c >= 0) { strcpy(cwd, "/"); say(c, "220 MultiTool-NX\r\n"); }
+            continue;
+        }
+        struct pollfd pf = { c, POLLIN, 0 };
+        if (poll(&pf, 1, 0) <= 0) continue;
+        char line[512];
+        int got = recv(c, line, sizeof(line) - 1, 0);
+        if (got <= 0) { close(c); c = -1; continue; }
+        line[got] = 0;
+        line[strcspn(line, "\r\n")] = 0;
+        command(c, &pasv, cwd, line, ip);
+    }
+    if (c >= 0) close(c);
+    if (pasv >= 0) close(pasv);
+    if (srv >= 0) close(srv); else snprintf(status, sizeof(status), "FTP: cannot open port");
+    socketExit();
+}
+
 int main(void) {
     consoleInit(NULL);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -247,19 +465,24 @@ int main(void) {
     setInitialize(); setsysInitialize(); nsInitialize(); lblInitialize(); psmInitialize(); spsmInitialize();
     nifmInitialize(NifmServiceType_System);
     tsInitialize(); timeInitialize();
+    accountInitialize(AccountServiceType_System);
     FILE *f = fopen(CFG, "r");
     if (f) { if (fscanf(f, "%d", &theme) != 1 || theme < 0 || theme > 7) theme = 0; fclose(f); }
 
     static const char *items[] = { "Games", "Homebrew", "System info / storage", "Brightness",
         "Toggle Wi-Fi", "Toggle Bluetooth", "Album", "Mii editor", "Web browser", "Controllers",
-        "Reboot", "Power off", "Background", "Exit" };
+        "Reboot", "Power off", "Background", "Backup saves", "File manager", "FTP server", "Controller test", "Exit" };
     int cur = 0;
     while (appletMainLoop()) {
-        for (int i = 0; i < 14; i++) strcpy(names[i], items[i]);
-        int c = menu("MultiTool", 14, &cur, NULL);
+        for (int i = 0; i < 18; i++) strcpy(names[i], items[i]);
+        int c = menu("MultiTool", 18, &cur, NULL);
         status[0] = 0;
         bool on = false;
-        if (c < 0 || c == 13) break;
+        if (c < 0 || c == 17) break;
+        if (c == 13) backup();
+        if (c == 14) files();
+        if (c == 15) ftp();
+        if (c == 16) padtest();
         if (c == 12) background();
         if (c == 0) games();
         if (c == 1 && homebrew()) break;
@@ -287,7 +510,7 @@ int main(void) {
         if (c == 11) report("Power off", spsmShutdown(false));
     }
 
-    tsExit(); nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
+    accountExit(); tsExit(); nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
     consoleExit(NULL);
     return 0;
 }
