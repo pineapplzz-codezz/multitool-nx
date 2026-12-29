@@ -142,16 +142,29 @@ static PadRepeater repeater;
 static int tap_x = 0, tap_y = 0; /* console cell of a new touch, 0 = none */
 static u64 keys(void) {
     static bool touching = false;
-    const u64 dirs = HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_AnyLeft | HidNpadButton_AnyRight;
+    static u64 prev = 0;
+    const u64 pads = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
+    const u64 all = HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_AnyLeft | HidNpadButton_AnyRight;
     padUpdate(&pad);
-    padRepeaterUpdate(&repeater, padGetButtons(&pad) & dirs);
+    /* D-pad and both sticks become the same four directions */
+    u64 dirs = padGetButtons(&pad) & pads;
+    for (int n = 0; n < 2; n++) {
+        HidAnalogStickState st = padGetStickPos(&pad, n);
+        int x = st.x, y = st.y, ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+        if (ax < 14000 && ay < 14000) continue;
+        if (ay >= ax) dirs |= y > 0 ? HidNpadButton_Up : HidNpadButton_Down;
+        else dirs |= x > 0 ? HidNpadButton_Right : HidNpadButton_Left;
+    }
+    u64 pressed = dirs & ~prev; /* a short tap moves one step */
+    prev = dirs;
+    padRepeaterUpdate(&repeater, dirs); /* holding repeats */
     HidTouchScreenState t = {0};
     tap_x = tap_y = 0;
     if (hidGetTouchScreenStates(&t, 1) && t.count) {
         if (!touching) { tap_x = t.touches[0].x / 16 + 1; tap_y = t.touches[0].y / 16 + 1; }
         touching = true;
     } else touching = false;
-    return (padGetButtonsDown(&pad) & ~dirs) | padRepeaterGetButtons(&repeater);
+    return (padGetButtonsDown(&pad) & ~all) | pressed | padRepeaterGetButtons(&repeater);
 }
 static void report(const char *what, Result rc) {
     if (R_SUCCEEDED(rc)) snprintf(status, sizeof(status), "%s: OK", what);
