@@ -138,7 +138,21 @@ static const char *ru(const char *s) {
 static int lang_ui = 0; /* 0 English, 1 Russian, 2 Spanish */
 static const char *T(const char *en, const char *rus, const char *es) { return lang_ui == 1 ? rus : lang_ui == 2 ? es : en; }
 
-static u64 keys(void) { padUpdate(&pad); return padGetButtonsDown(&pad); }
+static PadRepeater repeater;
+static int tap_x = 0, tap_y = 0; /* console cell of a new touch, 0 = none */
+static u64 keys(void) {
+    static bool touching = false;
+    const u64 dirs = HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_AnyLeft | HidNpadButton_AnyRight;
+    padUpdate(&pad);
+    padRepeaterUpdate(&repeater, padGetButtons(&pad) & dirs);
+    HidTouchScreenState t = {0};
+    tap_x = tap_y = 0;
+    if (hidGetTouchScreenStates(&t, 1) && t.count) {
+        if (!touching) { tap_x = t.touches[0].x / 16 + 1; tap_y = t.touches[0].y / 16 + 1; }
+        touching = true;
+    } else touching = false;
+    return (padGetButtonsDown(&pad) & ~dirs) | padRepeaterGetButtons(&repeater);
+}
 static void report(const char *what, Result rc) {
     if (R_SUCCEEDED(rc)) snprintf(status, sizeof(status), "%s: OK", what);
     else snprintf(status, sizeof(status), "%s: error 0x%X", what, rc);
@@ -149,7 +163,7 @@ static const struct { const char *name; int bg, fg; } themes[] = {
     {"Black",40,37}, {"Blue",44,37}, {"Red",41,37}, {"Magenta",45,37},
     {"White",47,30}, {"Yellow",43,30}, {"Cyan",46,30}, {"Green",42,30} };
 static int theme = 0;
-#define CFG "sdmc:/switch/multitool.cfg"
+#define CFG "sdmc:/config/MultiTool-NX/theme.cfg"
 
 static void colors(void) { printf("\x1b[0m\x1b[%d;%dm", themes[theme].bg, themes[theme].fg); }
 static void clear(void) { colors(); printf("\x1b[2J\x1b[1;1H"); }
@@ -212,7 +226,9 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
         if (k & HidNpadButton_B) return -1;
         if (k & HidNpadButton_AnyDown) *cur = n ? (*cur + 1) % n : 0;
         if (k & HidNpadButton_AnyUp) *cur = n ? (*cur + n - 1) % n : 0;
-        if (n && (k & (HidNpadButton_A | HidNpadButton_X))) { if (btn) *btn = k; return *cur; }
+        if (tap_y >= 7 && tap_y < 7 + ROWS && *cur / ROWS * ROWS + tap_y - 7 < n) { *cur = *cur / ROWS * ROWS + tap_y - 7; k |= HidNpadButton_A; }
+        if (tap_y == 39) return -1;
+        if ((k & HidNpadButton_Y) || (n && (k & (HidNpadButton_A | HidNpadButton_X)))) { if (btn) *btn = k; return *cur; }
         clear();
         header();
         printf("\x1b[5;8H%.70s", ru(title));
@@ -273,6 +289,23 @@ static void games(void) {
     }
 }
 
+static char paths[MAX][256];
+/* title from the NRO's NACP, else the file name */
+static void nro_name(const char *path, char *out) {
+    const char *base = strrchr(path, '/');
+    snprintf(out, 256, "%s", base ? base + 1 : path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    NroHeader h; NroAssetHeader a; char title[0x200];
+    if (!fseek(f, sizeof(NroStart), SEEK_SET) && fread(&h, sizeof(h), 1, f) == 1 && !fseek(f, h.size, SEEK_SET)
+        && fread(&a, sizeof(a), 1, f) == 1 && a.magic == NROASSETHEADER_MAGIC && a.nacp.size)
+        for (int i = 0; i < 16; i++)
+            if (!fseek(f, h.size + a.nacp.offset + i * 0x300, SEEK_SET) && fread(title, sizeof(title), 1, f) == 1 && title[0]) {
+                title[255] = 0; strcpy(out, title); break;
+            }
+    fclose(f);
+}
+
 static int load_nro(const char *dir, int n, int depth) {
     DIR *d = opendir(dir);
     if (!d) return n;
@@ -283,7 +316,7 @@ static int load_nro(const char *dir, int n, int depth) {
         if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p)) continue;
         size_t len = strlen(p);
         if (e->d_type == DT_DIR) { if (depth) n = load_nro(p, n, depth - 1); }
-        else if (len > 4 && !strcasecmp(p + len - 4, ".nro")) strcpy(names[n++], p);
+        else if (len > 4 && !strcasecmp(p + len - 4, ".nro")) { strcpy(paths[n], p); nro_name(p, names[n]); n++; }
     }
     closedir(d);
     return n;
@@ -295,14 +328,14 @@ static bool homebrew(void) {
     int n = load_nro("sdmc:/switch", 0, 2);
     while ((i = menu(T("Homebrew (A: launch)", "Homebrew (A: запуск)", "Homebrew (A: abrir)"), n, &cur, &b)) >= 0) {
         if (b & HidNpadButton_X) {
-            if (confirm(names[i])) {
-                snprintf(status, sizeof(status), remove(names[i]) ? T("Delete failed", "Не удалось удалить", "No se pudo borrar") : T("Deleted", "Удалено", "Borrado"));
+            if (confirm(paths[i])) {
+                snprintf(status, sizeof(status), remove(paths[i]) ? T("Delete failed", "Не удалось удалить", "No se pudo borrar") : T("Deleted", "Удалено", "Borrado"));
                 n = load_nro("sdmc:/switch", 0, 2); cur = 0;
             }
         } else if (envHasNextLoad()) {
             char argv[300];
-            snprintf(argv, sizeof(argv), "\"%s\"", names[i]);
-            envSetNextLoad(names[i], argv);
+            snprintf(argv, sizeof(argv), "\"%s\"", paths[i]);
+            envSetNextLoad(paths[i], argv);
             return true;
         }
     }
@@ -322,7 +355,7 @@ static void background(void) {
     if (f) { fprintf(f, "%d", theme); fclose(f); }
 }
 
-#define LANG_CFG "sdmc:/switch/multitool_lang.cfg"
+#define LANG_CFG "sdmc:/config/MultiTool-NX/lang.cfg"
 static void language(void) {
     int cur = lang_ui;
     strcpy(names[0], "English"); strcpy(names[1], "Русский"); strcpy(names[2], "Español");
@@ -425,42 +458,146 @@ static bool copy_tree(const char *src, const char *dst) {
     return ok;
 }
 
-static void backup(void) {
+/* red warning; 3 s before Yes. Y turns warnings off */
+#define NOWARN "sdmc:/config/MultiTool-NX/nowarn"
+static bool warn(void) {
+    if (!access(NOWARN, F_OK)) return true;
+    time_t start = time(NULL);
+    while (appletMainLoop()) {
+        int left = 3 - (int)(time(NULL) - start);
+        u64 k = keys();
+        printf("\x1b[0;40;31;1m\x1b[2J\x1b[12;30H%s", ru(T("!!! WARNING !!!", "!!! ПРЕДУПРЕЖДЕНИЕ !!!", "!!! ATENCIÓN !!!")));
+        printf("\x1b[15;15H%s", ru(T("Changing or deleting the wrong thing can break the system.", "Если изменить или удалить не то, можно поломать систему.", "Cambiar o borrar algo mal puede romper el sistema.")));
+        printf("\x1b[18;30H%s", ru(T("Continue?", "Продолжить?", "¿Continuar?")));
+        printf("\x1b[22;15HA: %s", ru(T("Yes", "Да", "Sí")));
+        if (left > 0) printf(" (%d)", left);
+        printf("\x1b[22;55HB: %s", ru(T("No", "Нет", "No")));
+        printf("\x1b[25;25HY: %s", ru(T("Disable this warning", "Откл. предупреждение", "No avisar más")));
+        consoleUpdate(NULL);
+        if (k & HidNpadButton_B) break;
+        if (left <= 0 && (k & HidNpadButton_A)) return true;
+        if (left <= 0 && (k & HidNpadButton_Y)) { FILE *f = fopen(NOWARN, "w"); if (f) fclose(f); return true; }
+    }
+    return false;
+}
+
+static int pick_user(AccountUid *out) {
+    AccountUid users[ACC_USER_LIST_SIZE];
+    s32 count = 0; int cur = 0;
+    accountListAllUsers(users, ACC_USER_LIST_SIZE, &count);
+    for (int k = 0; k < count; k++) {
+        AccountProfile p; AccountProfileBase base = {0};
+        if (R_SUCCEEDED(accountGetProfile(&p, users[k]))) { accountProfileGet(&p, NULL, &base); accountProfileClose(&p); }
+        snprintf(names[k], 256, "%.32s", base.nickname);
+    }
+    int k = menu(T("Choose user", "Выберите пользователя", "Elige usuario"), count, &cur, NULL);
+    if (k >= 0) *out = users[k];
+    return k;
+}
+
+static void backup(bool restore) {
     int cur = 0, i;
     int n = load_games();
-    while ((i = menu(T("Backup saves: choose game", "Бэкап: выберите игру", "Copia: elige un juego"), n, &cur, NULL)) >= 0) {
+    while ((i = menu(restore ? T("Restore: choose game", "Восстановление: выберите игру", "Restaurar: elige juego") : T("Backup: choose game", "Бэкап: выберите игру", "Copia: elige juego"), n, &cur, NULL)) >= 0) {
         u64 game = ids[i];
-        AccountUid users[ACC_USER_LIST_SIZE];
-        s32 count = 0; int u = 0;
-        accountListAllUsers(users, ACC_USER_LIST_SIZE, &count);
-        for (int k = 0; k < count; k++) {
-            AccountProfile p; AccountProfileBase base = {0};
-            if (R_SUCCEEDED(accountGetProfile(&p, users[k]))) {
-                accountProfileGet(&p, NULL, &base);
-                accountProfileClose(&p);
+        AccountUid user;
+        char dir[128], from[512] = "", to[256];
+        snprintf(dir, sizeof(dir), "sdmc:/backup/saves/%016lX", game);
+        if (pick_user(&user) >= 0) {
+            if (restore) {
+                int c = 0, count = 0;
+                DIR *d = opendir(dir);
+                struct dirent *e;
+                while (d && count < MAX && (e = readdir(d))) snprintf(names[count++], 256, "%.250s", e->d_name);
+                if (d) closedir(d);
+                int b = menu(T("Choose backup (time_user)", "Выберите копию (время_польз.)", "Elige copia"), count, &c, NULL);
+                if (b >= 0) snprintf(from, sizeof(from), "%s/%s", dir, names[b]);
             }
-            snprintf(names[k], 256, T("%s (user %d)", "%s (польз. %d)", "%s (usuario %d)"), base.nickname, k + 1);
-        }
-        int k = menu(T("Choose user", "Выберите пользователя", "Elige usuario"), count, &u, NULL);
-        if (k >= 0) {
-            Result rc = fsdevMountSaveData("save", game, users[k]);
-            if (R_SUCCEEDED(rc)) {
-                char dst[256];
-                mkdir("sdmc:/backup", 0777);
-                mkdir("sdmc:/backup/saves", 0777);
-                snprintf(dst, sizeof(dst), "sdmc:/backup/saves/%016lX", game);
-                mkdir(dst, 0777);
-                snprintf(dst, sizeof(dst), "sdmc:/backup/saves/%016lX/%ld_u%d", game, (long)time(NULL), k + 1);
-                bool ok = copy_tree("save:/", dst);
-                fsdevUnmountDevice("save");
-                snprintf(status, sizeof(status), ok ? T("Backup saved to /backup/saves", "Сейв скопирован в /backup/saves", "Copia guardada en /backup/saves") : T("Backup FAILED or incomplete", "Бэкап НЕ удался или неполный", "La copia FALLÓ o está incompleta"));
-            } else report(T("Open save (close the game first)", "Открытие сейва (закройте игру)", "Abrir partida (cierra el juego)"), rc);
+            if ((!restore || (from[0] && warn())) ) {
+                Result rc = fsdevMountSaveData("save", game, user);
+                if (R_SUCCEEDED(rc)) {
+                    mkdir("sdmc:/backup", 0777);
+                    mkdir("sdmc:/backup/saves", 0777);
+                    mkdir(dir, 0777);
+                    snprintf(to, sizeof(to), "%s/%ld%s", dir, (long)time(NULL), restore ? "_before_restore" : "");
+                    bool ok = copy_tree("save:/", to); /* current save is always copied first */
+                    while (ok && restore) {
+                        char p[800] = "";
+                        DIR *d = opendir("save:/");
+                        struct dirent *e = d ? readdir(d) : NULL;
+                        if (e) snprintf(p, sizeof(p), "save:/%s", e->d_name);
+                        bool isdir = e && e->d_type == DT_DIR;
+                        if (d) closedir(d);
+                        if (!p[0]) break;
+                        ok = isdir ? R_SUCCEEDED(fsdevDeleteDirectoryRecursively(p)) : !remove(p);
+                    }
+                    if (ok && restore) ok = copy_tree(from, "save:/") && R_SUCCEEDED(fsdevCommitDevice("save"));
+                    fsdevUnmountDevice("save");
+                    snprintf(status, sizeof(status), "%s", ok ? T("Done", "Готово", "Listo") : T("FAILED, save unchanged", "ОШИБКА, сейв не изменён", "Error, partida sin cambios"));
+                } else report(T("Open save (close the game)", "Открытие сейва (закройте игру)", "Abrir partida (cierra el juego)"), rc);
+            }
         }
         n = load_games();
     }
 }
 
-/* ---------- file manager ---------- */
+static bool ask_text(const char *initial, char *out, size_t size) {
+    SwkbdConfig kb;
+    if (R_FAILED(swkbdCreate(&kb, 0))) return false;
+    swkbdConfigMakePresetDefault(&kb);
+    swkbdConfigSetInitialText(&kb, initial);
+    Result rc = swkbdShow(&kb, out, size);
+    swkbdClose(&kb);
+    return R_SUCCEEDED(rc) && out[0] && !strchr(out, '/');
+}
+
+static bool copy_file(const char *a, const char *b) {
+    static char buf[0x10000];
+    FILE *in = fopen(a, "rb"), *out = in ? fopen(b, "wb") : NULL;
+    bool ok = in && out;
+    size_t got;
+    while (ok && (got = fread(buf, 1, sizeof(buf), in))) ok = fwrite(buf, 1, got, out) == got;
+    if (in) { ok &= !ferror(in); fclose(in); }
+    if (out && fclose(out)) ok = false;
+    return ok;
+}
+
+/* Y menu: copy, move, paste, rename, new folder */
+static void actions(const char *dir, const char *name) {
+    static char clip[800] = "";
+    static bool move = false;
+    char item[800] = "", dst[800], text[200];
+    if (name) snprintf(item, sizeof(item), "%s%s", dir, name);
+    size_t len = strlen(item);
+    if (len && item[len - 1] == '/') item[len - 1] = 0;
+    strcpy(names[0], T("Copy", "Копировать", "Copiar"));
+    strcpy(names[1], T("Move", "Переместить", "Mover"));
+    strcpy(names[2], T("Paste here", "Вставить сюда", "Pegar aquí"));
+    strcpy(names[3], T("Rename", "Переименовать", "Renombrar"));
+    strcpy(names[4], T("New folder", "Новая папка", "Nueva carpeta"));
+    int cur = 0, i = menu(item[0] ? item : dir, 5, &cur, NULL);
+    bool ok = true;
+    if (i < 0) return;
+    if (i < 2 && item[0]) { strcpy(clip, item); move = i == 1; return; }
+    if (i == 2 && clip[0]) {
+        size_t l = strlen(clip);
+        snprintf(dst, sizeof(dst), "%s%s", dir, strrchr(clip, '/') + 1);
+        DIR *d = opendir(clip);
+        if (d) closedir(d);
+        if (!access(dst, F_OK) || (!strncmp(dst, clip, l) && dst[l] == '/')) ok = false;
+        else if (move) ok = !rename(clip, dst);
+        else ok = d ? copy_tree(clip, dst) : copy_file(clip, dst);
+        if (ok && move) clip[0] = 0;
+    } else if (i == 3 && item[0] && ask_text(name, text, sizeof(text))) {
+        snprintf(dst, sizeof(dst), "%s%s", dir, text);
+        ok = access(dst, F_OK) && !rename(item, dst);
+    } else if (i == 4 && ask_text("", text, sizeof(text))) {
+        snprintf(dst, sizeof(dst), "%s%s", dir, text);
+        ok = !mkdir(dst, 0777);
+    } else return;
+    snprintf(status, sizeof(status), "%s", ok ? T("Done", "Готово", "Listo") : T("Failed (name taken?)", "Не удалось (имя занято?)", "Error (¿ya existe?)"));
+}
+
 static void files(void) {
     char dir[512] = "sdmc:/";
     int cur = 0; u64 b;
@@ -472,7 +609,9 @@ static void files(void) {
             snprintf(names[n++], 256, "%.250s%s", e->d_name, e->d_type == DT_DIR ? "/" : "");
         if (d) closedir(d);
         if (cur >= n) cur = 0;
-        int i = menu(dir, n, &cur, &b);
+        char title[600];
+        snprintf(title, sizeof(title), "%s  (Y: %s)", dir, T("actions", "действия", "acciones"));
+        int i = menu(title, n, &cur, &b);
         if (i < 0) {
             if (!strcmp(dir, "sdmc:/")) return;
             dir[strlen(dir) - 1] = 0;
@@ -480,11 +619,27 @@ static void files(void) {
             cur = 0;
             continue;
         }
-        char p[800];
-        snprintf(p, sizeof(p), "%s%s", dir, names[i]);
-        if (b & HidNpadButton_X) {
-            if (confirm(p)) snprintf(status, sizeof(status), remove(p) ? T("Delete failed (folder not empty?)", "Не удалено (папка не пуста?)", "No borrado (¿carpeta no vacía?)") : T("Deleted", "Удалено", "Borrado"));
+        char p[800] = "", name[256] = "";
+        if (n) { strcpy(name, names[i]); snprintf(p, sizeof(p), "%s%s", dir, name); }
+        if (b & HidNpadButton_Y) actions(dir, n ? name : NULL);
+        else if (b & HidNpadButton_X) {
+            if (confirm(p)) snprintf(status, sizeof(status), "%s", remove(p) ? T("Delete failed (folder not empty?)", "Не удалено (папка не пуста?)", "No borrado (¿carpeta no vacía?)") : T("Deleted", "Удалено", "Borrado"));
         } else if (p[strlen(p) - 1] == '/' && strlen(p) < sizeof(dir)) { strcpy(dir, p); cur = 0; }
+    }
+}
+
+static void users(void) {
+    int cur = 0, i;
+    for (;;) {
+        strcpy(names[0], T("Create user", "Создать пользователя", "Crear usuario"));
+        strcpy(names[1], T("Change nickname", "Изменить имя", "Cambiar apodo"));
+        strcpy(names[2], T("Change icon", "Изменить значок", "Cambiar icono"));
+        strcpy(names[3], T("Profile", "Профиль", "Perfil"));
+        if ((i = menu(T("Users", "Пользователи", "Usuarios"), 4, &cur, NULL)) < 0) return;
+        AccountUid u;
+        if (i == 0) report("OK", pselShowUserCreator());
+        else if (pick_user(&u) >= 0)
+            report("OK", i == 1 ? pselShowUserNicknameEditor(u) : i == 2 ? pselShowUserIconEditor(u) : friendsLaShowMyProfile(u));
     }
 }
 
@@ -601,6 +756,10 @@ int main(void) {
     cyrillic_font(consoleInit(NULL));
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
+    padRepeaterInitialize(&repeater, 20, 4);
+    hidInitializeTouchScreen();
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/MultiTool-NX", 0777);
     setInitialize(); setsysInitialize(); nsInitialize(); lblInitialize(); psmInitialize(); spsmInitialize();
     nifmInitialize(NifmServiceType_System);
     tsInitialize(); timeInitialize();
@@ -613,63 +772,64 @@ int main(void) {
     FILE *f = fopen(CFG, "r");
     if (f) { if (fscanf(f, "%d", &theme) != 1 || theme < 0 || theme > 7) theme = 0; fclose(f); }
 
-    int cur = 0;
+    int tab = 0, cur = 0;
     while (appletMainLoop()) {
-        const char *items[] = {
-            T("Games", "Игры", "Juegos"),
-            T("Homebrew", "Homebrew", "Homebrew"),
-            T("System info / storage", "Система и память", "Sistema y memoria"),
-            T("Brightness", "Яркость", "Brillo"),
-            T("Toggle Wi-Fi", "Wi-Fi вкл/выкл", "Activar/desactivar Wi-Fi"),
-            T("Toggle Bluetooth", "Bluetooth вкл/выкл", "Activar/desactivar Bluetooth"),
-            T("Album", "Альбом", "Álbum"),
-            T("Mii editor", "Редактор Mii", "Editor de Mii"),
-            T("Web browser", "Браузер", "Navegador"),
-            T("Controllers", "Контроллеры", "Mandos"),
-            T("Reboot", "Перезагрузка", "Reiniciar"),
-            T("Power off", "Выключить", "Apagar"),
-            T("Background", "Фон", "Fondo"),
-            T("Backup saves", "Бэкап сейвов", "Copia de partidas"),
-            T("File manager", "Файловый менеджер", "Gestor de archivos"),
-            T("FTP server", "FTP-сервер", "Servidor FTP"),
-            T("Controller test", "Тест контроллеров", "Prueba de mandos"),
-            T("Language", "Язык", "Idioma"),
-            T("Exit", "Выход", "Salir") };
-        for (int i = 0; i < 19; i++) strcpy(names[i], items[i]);
-        int c = menu("MultiTool-NX", 19, &cur, NULL);
+        const char *t[2][13] = {
+          { T("Games","Игры","Juegos"), "Homebrew", T("System info","Система и память","Sistema y memoria"), T("Brightness","Яркость","Brillo"),
+            "Wi-Fi", "Bluetooth", T("Backup saves","Бэкап сейвов","Copiar partidas"), T("Restore saves","Восстановить сейвы","Restaurar partidas"),
+            T("File manager","Файловый менеджер","Gestor de archivos"), T("FTP server","FTP-сервер","Servidor FTP"), T("Controller test","Тест контроллеров","Prueba de mandos"),
+            T("Reboot","Перезагрузка","Reiniciar"), T("Power off","Выключить","Apagar") },
+          { T("Album","Альбом","Album"), T("Mii editor","Редактор Mii","Editor de Mii"), T("Web browser","Браузер","Navegador"),
+            T("Controllers","Контроллеры","Mandos"), T("Users","Пользователи","Usuarios") } };
+        const char *bottom[3] = { T("Exit","Выход","Salir"), T("Language","Язык","Idioma"), T("Background","Фон","Fondo") };
+        int count = tab ? 5 : 13, total = count + 3;
+        if (cur >= total) cur = 0;
+        clear();
+        header();
+        printf("\x1b[5;8H%c %s", tab == 0 ? '[' : ' ', ru(T("System / Storage","Система / Память","Sistema / Memoria")));
+        printf("\x1b[5;45H%c %s", tab == 1 ? '[' : ' ', ru(T("Applets","Аплеты","Applets")));
+        printf("\x1b[6;%dH^ %s", tab ? 47 : 10, ru(T("Selected","Выбрано","Elegido")));
+        for (int i = 0; i < total; i++) {
+            int row = i < count ? 8 + i : 34 + i - count;
+            printf("\x1b[%d;1H%3d\x1b[%d;7H%c %s", row, i + 1, row, i == cur ? '>' : ' ', ru(i < count ? t[tab][i] : bottom[i - count]));
+        }
+        printf("\x1b[39;8H%s", ru(T("A: select  Left/Right: category", "A: выбрать  Влево/вправо: раздел", "A: elegir  Izq./der.: sección")));
+        printf("\x1b[40;8H%.70s", ru(status));
+        consoleUpdate(NULL);
+        u64 k = keys();
+        if (k & HidNpadButton_AnyDown) cur = (cur + 1) % total;
+        if (k & HidNpadButton_AnyUp) cur = (cur + total - 1) % total;
+        if (k & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight | HidNpadButton_L | HidNpadButton_R)) { tab ^= 1; cur = 0; }
+        if (tap_y == 5 || tap_y == 6) { tab = tap_x >= 43; cur = 0; }
+        if (tap_y >= 8 && tap_y < 8 + count) { cur = tap_y - 8; k |= HidNpadButton_A; }
+        if (tap_y >= 34 && tap_y < 37) { cur = count + tap_y - 34; k |= HidNpadButton_A; }
+        if (!(k & HidNpadButton_A)) continue;
         status[0] = 0;
         bool on = false;
-        if (c < 0 || c == 18) break;
-        if (c == 17) language();
-        if (c == 13) backup();
-        if (c == 14) files();
-        if (c == 15) ftp();
-        if (c == 16) padtest();
-        if (c == 12) background();
-        if (c == 0) games();
-        if (c == 1 && homebrew()) break;
-        if (c == 2) info();
-        if (c == 3) brightness();
-        if (c == 4) {
-            Result rc = nifmIsWirelessCommunicationEnabled(&on);
-            if (R_SUCCEEDED(rc)) rc = nifmSetWirelessCommunicationEnabled(!on);
-            report(on ? "Wi-Fi off" : "Wi-Fi on", rc);
+        if (cur == count) break;
+        if (cur == count + 1) language();
+        else if (cur == count + 2) background();
+        else if (tab == 1) {
+            if (cur == 0) report("Album", albumLaShowAllAlbumFiles());
+            if (cur == 1) report("Mii", miiLaShowMiiEdit(MiiSpecialKeyCode_Normal));
+            if (cur == 2) web();
+            if (cur == 3) { HidLaControllerSupportArg a; hidLaCreateControllerSupportArg(&a); report("Controllers", hidLaShowControllerSupport(NULL, &a)); }
+            if (cur == 4) users();
+        } else {
+            if (cur == 0) games();
+            if (cur == 1 && homebrew()) break;
+            if (cur == 2) info();
+            if (cur == 3) brightness();
+            if (cur == 4) { Result rc = nifmIsWirelessCommunicationEnabled(&on); if (R_SUCCEEDED(rc)) rc = nifmSetWirelessCommunicationEnabled(!on); report(on ? "Wi-Fi off" : "Wi-Fi on", rc); }
+            if (cur == 5) { Result rc = setsysGetBluetoothEnableFlag(&on); if (R_SUCCEEDED(rc)) rc = setsysSetBluetoothEnableFlag(!on); report(on ? "Bluetooth off" : "Bluetooth on", rc); }
+            if (cur == 6) backup(false);
+            if (cur == 7) backup(true);
+            if (cur == 8 && warn()) files();
+            if (cur == 9 && warn()) ftp();
+            if (cur == 10) padtest();
+            if (cur == 11) report("Reboot", spsmShutdown(true));
+            if (cur == 12) report("Power off", spsmShutdown(false));
         }
-        if (c == 5) {
-            Result rc = setsysGetBluetoothEnableFlag(&on);
-            if (R_SUCCEEDED(rc)) rc = setsysSetBluetoothEnableFlag(!on);
-            report(on ? "Bluetooth off" : "Bluetooth on", rc);
-        }
-        if (c == 6) report("Album", albumLaShowAllAlbumFiles());
-        if (c == 7) report("Mii", miiLaShowMiiEdit(MiiSpecialKeyCode_Normal));
-        if (c == 8) web();
-        if (c == 9) {
-            HidLaControllerSupportArg a;
-            hidLaCreateControllerSupportArg(&a);
-            report("Controllers", hidLaShowControllerSupport(NULL, &a));
-        }
-        if (c == 10) report("Reboot", spsmShutdown(true));
-        if (c == 11) report("Power off", spsmShutdown(false));
     }
 
     accountExit(); tsExit(); nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
