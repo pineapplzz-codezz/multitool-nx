@@ -4,6 +4,9 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <time.h>
+#include <curl/curl.h>
+#include <minizip/unzip.h>
+#define APP_VERSION "0.3"
 #include <errno.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -139,6 +142,7 @@ static int lang_ui = 0; /* 0 English, 1 Russian, 2 Spanish */
 static const char *T(const char *en, const char *rus, const char *es) { return lang_ui == 1 ? rus : lang_ui == 2 ? es : en; }
 
 static PadRepeater repeater;
+static bool allow_r = false;
 static int tap_x = 0, tap_y = 0; /* console cell of a new touch, 0 = none */
 static u64 keys(void) {
     static bool touching = false;
@@ -241,7 +245,7 @@ static int menu(const char *title, int n, int *cur, u64 *btn) {
         if (k & HidNpadButton_AnyUp) *cur = n ? (*cur + n - 1) % n : 0;
         if (tap_y >= 7 && tap_y < 7 + ROWS && *cur / ROWS * ROWS + tap_y - 7 < n) { *cur = *cur / ROWS * ROWS + tap_y - 7; k |= HidNpadButton_A; }
         if (tap_y == 39) return -1;
-        if ((k & HidNpadButton_Y) || (n && (k & (HidNpadButton_A | HidNpadButton_X)))) { if (btn) *btn = k; return *cur; }
+        if ((k & HidNpadButton_Y) || (allow_r && (k & HidNpadButton_R)) || (n && (k & (HidNpadButton_A | HidNpadButton_X)))) { if (btn) *btn = k; return *cur; }
         clear();
         header();
         printf("\x1b[5;8H%.70s", ru(title));
@@ -611,6 +615,114 @@ static void actions(const char *dir, const char *name) {
     snprintf(status, sizeof(status), "%s", ok ? T("Done", "Готово", "Listo") : T("Failed (name taken?)", "Не удалось (имя занято?)", "Error (¿ya existe?)"));
 }
 
+/* ---------- text viewer (first 64 KB) ---------- */
+static void viewer(const char *path) {
+    static char text[0x10001];
+    static int start[4000];
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    int len = fread(text, 1, 0x10000, f), n = 0, col = 0, top = 0;
+    fclose(f);
+    text[len] = 0;
+    start[n++] = 0;
+    for (int i = 0; i < len && n < 3999; i++) {
+        if (text[i] == '\n') { start[n++] = i + 1; col = 0; }
+        else if ((text[i] & 0xC0) != 0x80 && ++col > 78) { start[n++] = i; col = 1; }
+    }
+    start[n] = len;
+    while (appletMainLoop()) {
+        clear();
+        printf("%.78s\n\n", ru(path));
+        for (int i = top; i < n && i < top + 40; i++) {
+            char line[400];
+            int l = start[i + 1] - start[i];
+            if (l > 399) l = 399;
+            memcpy(line, text + start[i], l);
+            line[l] = 0;
+            for (char *c = line; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+            printf("\x1b[%d;1H%s", 3 + i - top, ru(line));
+        }
+        printf("\x1b[44;1HB: %s", ru(T("back", "назад", "volver")));
+        consoleUpdate(NULL);
+        u64 k = keys();
+        if (k & HidNpadButton_B) break;
+        if (k & HidNpadButton_AnyDown) top++;
+        if (k & HidNpadButton_AnyUp) top--;
+        if (k & HidNpadButton_AnyRight) top += 40;
+        if (k & HidNpadButton_AnyLeft) top -= 40;
+        if (top > n - 1) top = n - 1;
+        if (top < 0) top = 0;
+    }
+}
+
+/* ---------- ZIP ---------- */
+static bool zip_write(unzFile z, const char *dst) {
+    static char buf[0x10000];
+    if (unzOpenCurrentFile(z) != UNZ_OK) return false;
+    FILE *f = fopen(dst, "wb");
+    int got = 0;
+    bool ok = f != NULL;
+    while (ok && (got = unzReadCurrentFile(z, buf, sizeof(buf))) > 0) ok = fwrite(buf, 1, got, f) == (size_t)got;
+    if (f && fclose(f)) ok = false;
+    return unzCloseCurrentFile(z) == UNZ_OK && ok && got >= 0;
+}
+
+/* extracts into a new folder next to the archive, so nothing is overwritten */
+static void unzip_here(const char *path) {
+    char out[800], name[512], dst[1400];
+    snprintf(out, sizeof(out), "%.*s", (int)strlen(path) - 4, path);
+    unzFile z = unzOpen(path);
+    bool ok = z && !mkdir(out, 0777);
+    for (int r = ok ? unzGoToFirstFile(z) : UNZ_END_OF_LIST_OF_FILE; ok && r == UNZ_OK; r = unzGoToNextFile(z)) {
+        unz_file_info info;
+        ok = unzGetCurrentFileInfo(z, &info, name, sizeof(name), NULL, 0, NULL, 0) == UNZ_OK
+             && info.size_filename < sizeof(name) && name[0] != '/' && !strstr(name, "..") && !strchr(name, ':');
+        if (!ok) break;
+        snprintf(dst, sizeof(dst), "%s/%s", out, name);
+        for (char *p = dst + strlen(out) + 1; (p = strchr(p, '/')); p++) { *p = 0; mkdir(dst, 0777); *p = '/'; }
+        if (dst[strlen(dst) - 1] != '/') ok = zip_write(z, dst);
+        clear(); printf("%.78s", ru(name)); consoleUpdate(NULL);
+    }
+    if (z) unzClose(z);
+    snprintf(status, sizeof(status), "%s", ok ? T("Done", "Готово", "Listo") : T("Unzip failed (folder exists?)", "Не распаковано (папка уже есть?)", "Error al descomprimir"));
+}
+
+/* ---------- marked files (R) ---------- */
+static char marked[64][800];
+static int nmarked = 0;
+static int find_mark(const char *p) {
+    for (int i = 0; i < nmarked; i++) if (!strcmp(marked[i], p)) return i;
+    return -1;
+}
+
+static void marked_menu(const char *dir) {
+    strcpy(names[0], T("Copy marked here", "Копировать отмеченные сюда", "Copiar marcados aquí"));
+    strcpy(names[1], T("Move marked here", "Переместить отмеченные сюда", "Mover marcados aquí"));
+    strcpy(names[2], T("Delete marked", "Удалить отмеченные", "Borrar marcados"));
+    strcpy(names[3], T("Clear marks", "Снять отметки", "Quitar marcas"));
+    int cur = 0, op = menu(dir, 4, &cur, NULL), failed = 0;
+    if (op < 0) return;
+    char what[32];
+    snprintf(what, sizeof(what), "%d", nmarked);
+    if (op == 2 && !confirm(what)) return;
+    for (int i = 0; op < 3 && i < nmarked; i++) {
+        char *src = marked[i], dst[900];
+        snprintf(dst, sizeof(dst), "%s%s", dir, strrchr(src, '/') + 1);
+        clear(); printf("%d / %d  %.60s", i + 1, nmarked, ru(src)); consoleUpdate(NULL);
+        DIR *d = opendir(src);
+        if (d) closedir(d);
+        size_t l = strlen(src);
+        bool ok;
+        if (op == 2) ok = !remove(src);
+        else if (!access(dst, F_OK) || (!strncmp(dst, src, l) && dst[l] == '/')) ok = false;
+        else if (op == 1) ok = !rename(src, dst);
+        else ok = d ? copy_tree(src, dst) : copy_file(src, dst);
+        failed += !ok;
+    }
+    nmarked = 0;
+    snprintf(status, sizeof(status), "%s: %d", T("Errors", "Ошибок", "Errores"), failed);
+}
+
 static void files(void) {
     char dir[512] = "sdmc:/";
     int cur = 0; u64 b;
@@ -623,8 +735,18 @@ static void files(void) {
         if (d) closedir(d);
         if (cur >= n) cur = 0;
         char title[600];
-        snprintf(title, sizeof(title), "%s  (Y: %s)", dir, T("actions", "действия", "acciones"));
+        snprintf(title, sizeof(title), "%s  (R: *, Y: %s)", dir, T("actions", "действия", "acciones"));
+        static bool m[MAX];
+        for (int k = 0; k < n; k++) {
+            char p[800], shown[256];
+            snprintf(p, sizeof(p), "%s%s", dir, names[k]);
+            size_t l = strlen(p);
+            if (p[l - 1] == '/') p[l - 1] = 0;
+            if ((m[k] = find_mark(p) >= 0)) { snprintf(shown, 256, "* %.250s", names[k]); strcpy(names[k], shown); }
+        }
+        allow_r = true;
         int i = menu(title, n, &cur, &b);
+        allow_r = false;
         if (i < 0) {
             if (!strcmp(dir, "sdmc:/")) return;
             dir[strlen(dir) - 1] = 0;
@@ -633,11 +755,31 @@ static void files(void) {
             continue;
         }
         char p[800] = "", name[256] = "";
-        if (n) { strcpy(name, names[i]); snprintf(p, sizeof(p), "%s%s", dir, name); }
+        if (n) { strcpy(name, names[i] + (m[i] ? 2 : 0)); snprintf(p, sizeof(p), "%s%s", dir, name); }
+        if (n && (b & HidNpadButton_R)) {
+            char q[800];
+            strcpy(q, p);
+            if (q[strlen(q) - 1] == '/') q[strlen(q) - 1] = 0;
+            int at = find_mark(q);
+            if (at >= 0) memmove(marked[at], marked[at + 1], (--nmarked - at) * sizeof(marked[0]));
+            else if (nmarked < 64) strcpy(marked[nmarked++], q);
+            cur = (cur + 1) % n;
+            continue;
+        }
+        if ((b & HidNpadButton_Y) && nmarked) { marked_menu(dir); continue; }
         if (b & HidNpadButton_Y) actions(dir, n ? name : NULL);
         else if (b & HidNpadButton_X) {
             if (confirm(p)) snprintf(status, sizeof(status), "%s", remove(p) ? T("Delete failed (folder not empty?)", "Не удалено (папка не пуста?)", "No borrado (¿carpeta no vacía?)") : T("Deleted", "Удалено", "Borrado"));
-        } else if (p[strlen(p) - 1] == '/' && strlen(p) < sizeof(dir)) { strcpy(dir, p); cur = 0; }
+        } else if (p[strlen(p) - 1] == '/') { if (strlen(p) < sizeof(dir)) { strcpy(dir, p); cur = 0; } }
+        else {
+            const char *ext = strrchr(p, '.');
+            if (ext && !strcasecmp(ext, ".zip")) {
+                int c = 0;
+                strcpy(names[0], T("Extract", "Распаковать", "Extraer"));
+                if (menu(name, 1, &c, NULL) == 0) unzip_here(p);
+            } else if (ext && (!strcasecmp(ext, ".txt") || !strcasecmp(ext, ".log") || !strcasecmp(ext, ".ini") || !strcasecmp(ext, ".cfg")
+                       || !strcasecmp(ext, ".json") || !strcasecmp(ext, ".md") || !strcasecmp(ext, ".xml"))) viewer(p);
+        }
     }
 }
 
@@ -796,7 +938,112 @@ static bool konami(u64 k) {
     return true;
 }
 
-int main(void) {
+/* ---------- updates from GitHub ---------- */
+#define NOUPDATE "sdmc:/config/MultiTool-NX/noupdate"
+static char reply[0x40000];
+static size_t reply_len;
+static size_t to_mem(char *d, size_t s, size_t n, void *u) {
+    size_t all = s * n;
+    if (reply_len + all >= sizeof(reply)) return 0;
+    memcpy(reply + reply_len, d, all);
+    reply_len += all;
+    reply[reply_len] = 0;
+    return all;
+}
+
+static bool fetch(const char *url, FILE *file, long seconds) {
+    CURL *c = curl_easy_init();
+    if (!c) return false;
+    reply_len = 0;
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "MultiTool-NX");
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 4L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, seconds);
+    if (file) curl_easy_setopt(c, CURLOPT_WRITEDATA, file);
+    else curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_mem);
+    CURLcode rc = curl_easy_perform(c);
+    curl_easy_cleanup(c);
+    return rc == CURLE_OK;
+}
+
+static bool newer(const char *s) {
+    int a, b, x = 0, y = 0;
+    sscanf(APP_VERSION, "%d.%d", &x, &y);
+    for (; *s; s++)
+        if (*s >= '0' && *s <= '9' && sscanf(s, "%d.%d", &a, &b) == 2) return a > x || (a == x && b > y);
+    return false;
+}
+
+/* downloads the .nro (or the .nro inside the .zip) and swaps it in only if it is a real NRO */
+static bool install(const char *url, bool zip, const char *self) {
+    const char *tmp = "sdmc:/config/MultiTool-NX/update.tmp", *fresh = "sdmc:/config/MultiTool-NX/update.nro";
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fetch(url, f, 120);
+    if (fclose(f)) ok = false;
+    if (ok && zip) {
+        unzFile z = unzOpen(tmp);
+        ok = false;
+        char name[512];
+        for (int r = z ? unzGoToFirstFile(z) : -1; r == UNZ_OK; r = unzGoToNextFile(z)) {
+            unzGetCurrentFileInfo(z, NULL, name, sizeof(name) - 1, NULL, 0, NULL, 0);
+            size_t l = strlen(name);
+            if (l > 4 && !strcasecmp(name + l - 4, ".nro")) { ok = zip_write(z, fresh); break; }
+        }
+        if (z) unzClose(z);
+    } else if (ok) { remove(fresh); ok = !rename(tmp, fresh); }
+    char magic[4] = "";
+    if (ok && (f = fopen(fresh, "rb"))) {
+        ok = !fseek(f, 0x10, SEEK_SET) && fread(magic, 1, 4, f) == 4 && !memcmp(magic, "NRO0", 4);
+        fclose(f);
+    } else ok = false;
+    if (ok) ok = copy_file(fresh, self);
+    remove(tmp);
+    return ok;
+}
+
+/* true = updated, the app should close */
+static bool check_update(const char *self) {
+    if (!access(NOUPDATE, F_OK) || R_FAILED(socketInitializeDefault())) return false;
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    bool updated = false, zip = false;
+    char url[600] = "";
+    if (fetch("https://api.github.com/repos/pineapplzz-codezz/multitool-nx/releases/latest", NULL, 6)) {
+        const char *p = reply;
+        while ((p = strstr(p, "\"browser_download_url\""))) {
+            p = strstr(p + 22, "https://");
+            if (!p) break;
+            char u[600];
+            snprintf(u, sizeof(u), "%.*s", (int)strcspn(p, "\""), p);
+            size_t l = strlen(u);
+            bool nro = l > 4 && !strcasecmp(u + l - 4, ".nro"), z = l > 4 && !strcasecmp(u + l - 4, ".zip");
+            if ((nro || (z && !url[0])) && newer(strrchr(u, '/'))) { strcpy(url, u); zip = z; }
+        }
+    }
+    while (url[0] && appletMainLoop()) {
+        clear();
+        printf("\x1b[18;25H%s", ru(T("An update is available. Update?", "Есть обновление, обновиться?", "Hay una actualización. ¿Instalar?")));
+        printf("\x1b[22;25HA: %s    B: %s", ru(T("Yes", "Да", "Sí")), ru(T("No", "Нет", "No")));
+        printf("\x1b[24;25HY: %s", ru(T("Turn off update checks", "Отключить проверку обновлений", "No buscar actualizaciones")));
+        consoleUpdate(NULL);
+        u64 k = keys();
+        if (k & HidNpadButton_B) break;
+        if (k & HidNpadButton_Y) { FILE *f = fopen(NOUPDATE, "w"); if (f) fclose(f); break; }
+        if (k & HidNpadButton_A) {
+            clear(); printf("%s", ru(T("Downloading...", "Загрузка...", "Descargando..."))); consoleUpdate(NULL);
+            updated = install(url, zip, self);
+            snprintf(status, sizeof(status), "%s", updated ? "OK" : T("Update failed", "Не удалось обновить", "Error al actualizar"));
+            break;
+        }
+    }
+    curl_global_cleanup();
+    socketExit();
+    return updated;
+}
+
+int main(int argc, char **argv) {
     cyrillic_font(consoleInit(NULL));
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
@@ -816,6 +1063,12 @@ int main(void) {
     FILE *f = fopen(CFG, "r");
     if (f) { if (fscanf(f, "%d", &theme) != 1 || theme < 0 || theme > 7) theme = 0; fclose(f); }
 
+    if (check_update(argc > 0 ? argv[0] : "sdmc:/switch/multitool-nx.nro")) {
+        clear(); printf("%s", ru(T("Updated. Press A to exit, then start the app again.", "Обновлено. Нажмите A для выхода и запустите снова.", "Actualizado. Pulsa A y vuelve a abrir la app.")));
+        consoleUpdate(NULL);
+        while (appletMainLoop() && !(keys() & HidNpadButton_A));
+        goto done;
+    }
     int tab = 0, cur = 0;
     while (appletMainLoop()) {
         const char *t[2][13] = {
@@ -877,6 +1130,7 @@ int main(void) {
         }
     }
 
+done:
     accountExit(); tsExit(); nifmExit(); spsmExit(); psmExit(); lblExit(); nsExit(); setsysExit(); setExit();
     consoleExit(NULL);
     return 0;
