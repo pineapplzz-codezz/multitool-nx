@@ -765,6 +765,37 @@ static void ftp(void) {
     socketExit();
 }
 
+/* ---------- secret ---------- */
+static void egg(void) {
+    static const char *art[] = {
+        "    \\ | | /", "   \\ \\| |/ /", "    \\_\\|/_/", "    /XXXXX\\",
+        "   /XXXXXXX\\", "   |XXXXXXX|", "   |XXXXXXX|", "   \\XXXXXXX/", "    \\XXXXX/" };
+    int frame = 0;
+    while (appletMainLoop() && !(keys() & HidNpadButton_B)) {
+        printf("\x1b[0;40;37m\x1b[2J");
+        for (int i = 0; i < 9; i++)
+            printf("\x1b[%d;34H\x1b[%dm%s", 12 + i, i < 3 ? 32 : 33, art[i]);
+        printf("\x1b[%d;24H\x1b[%dm%s", 25, 31 + frame / 10 % 6,
+               ru(T("You found the secret pineapple!", "Вы нашли секретный ананас!", "¡Has encontrado la piña secreta!")));
+        printf("\x1b[28;24H\x1b[37mpineapplezz_ and Claude      B: OK");
+        consoleUpdate(NULL);
+        frame++;
+    }
+}
+
+/* Up Up Down Down Left Right Left Right B A; true on the last A */
+static bool konami(u64 k) {
+    static const u64 code[10] = { HidNpadButton_AnyUp, HidNpadButton_AnyUp, HidNpadButton_AnyDown, HidNpadButton_AnyDown,
+        HidNpadButton_AnyLeft, HidNpadButton_AnyRight, HidNpadButton_AnyLeft, HidNpadButton_AnyRight, HidNpadButton_B, HidNpadButton_A };
+    static int step = 0;
+    if (!k) return false;
+    if (k & code[step]) step++;
+    else if (!(step == 2 && (k & HidNpadButton_AnyUp))) step = (k & HidNpadButton_AnyUp) ? 1 : 0;
+    if (step < 10) return false;
+    step = 0;
+    return true;
+}
+
 int main(void) {
     cyrillic_font(consoleInit(NULL));
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -810,6 +841,7 @@ int main(void) {
         printf("\x1b[40;8H%.70s", ru(status));
         consoleUpdate(NULL);
         u64 k = keys();
+        if (konami(k)) { egg(); continue; }
         if (k & HidNpadButton_AnyDown) cur = (cur + 1) % total;
         if (k & HidNpadButton_AnyUp) cur = (cur + total - 1) % total;
         if (k & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight | HidNpadButton_L | HidNpadButton_R)) { tab ^= 1; cur = 0; }
